@@ -1,0 +1,278 @@
+# Technical Decisions Register
+
+> **Specification status:** Consolidated working specification compiled from approved Part 0.2 requirements. The original `DataForge` Master Project Blueprint v0.2 PDF and Technical Decision Addendum 001 are not present in this workspace.
+> **Implementation note:** None of these production behaviors are implemented yet; documenting a decision does not mark it implemented.
+
+---
+
+### Decision 1 — Data Processing Order
+
+- **Decision ID**: `TD-001`
+- **Problem**: Out-of-order transformations, casts, or filters can hide schema drift, silent cast failures, or duplicate-key conflicts.
+- **Selected behavior**: Every pipeline run must execute in strict sequence:
+  1. Import and preserve an immutable source snapshot.
+  2. Compare incoming schema against the approved expected schema.
+  3. Detect schema drift and possible rename candidates.
+  4. Obtain separate approval for unexpected recovery when required.
+  5. Execute approved transformations in deterministic order.
+  6. Perform casting and duplicate handling at their specified positions.
+  7. Evaluate quality contracts.
+  8. Evaluate publication eligibility.
+  9. Publish only validated results.
+  Failed casts must be recorded and quarantined rather than silently converted into missing values. The NGO donations workflow uses normalization, decimal casting, duplicate-key detection, and contract validation.
+- **Rationale**: Prevents silent data corruption and preserves traceability back to the original snapshot.
+- **Status**: `Confirmed requirement`
+- **Relevant risks**: Early filtering or type coercion before contract checks could mask conflicts if operation ordering rules are underspecified.
+- **Required future verification**: Operation-ordering acceptance tests and Part 0.5 reliability feasibility experiments.
+
+---
+
+### Decision 2 — Contract Severity and Quarantine
+
+- **Decision ID**: `TD-002`
+- **Problem**: Different data errors carry different business risk; a single global pass/fail rule is either too brittle or unsafe.
+- **Selected behavior**: Support three rule severities:
+  - **Critical**: Any violation blocks publication (cannot be overridden by standard tolerance).
+  - **Standard**: Invalid rows are quarantined and evaluated against an approved threshold (default **0%**; e.g., 5% is an optional per-version policy, never a universal default).
+  - **Warning**: Record the issue without automatically blocking publication.
+  Count unique affected source records rather than double-counting a record violating multiple rules. An entirely quarantined dataset must never be published as a successful output. Invalid financial amounts and conflicting transaction IDs are **Critical** in the NGO workflow.
+- **Rationale**: Ensures critical financial/identity integrity while allowing controlled tolerance only when explicitly approved.
+- **Status**: `Confirmed requirement`
+- **Relevant risks**: Miscounting multi-rule row violations could distort quarantine percentages near threshold boundaries.
+- **Required future verification**: Acceptance tests `DF-T003`, `DF-T004`, `DF-T005`, and `DF-T015`.
+
+---
+
+### Decision 3 — Duplicate Handling
+
+- **Decision ID**: `TD-003`
+- **Problem**: Duplicate identifiers can represent benign exact retries or dangerous conflicting financial transactions.
+- **Selected behavior**:
+  - Identical records may be deduplicated only under an explicitly approved rule, with every removed record accounted for.
+  - Records sharing an identifier with conflicting values must **all** be quarantined; the engine must never arbitrarily pick one.
+  - Missing identifiers follow the approved contract.
+  - Identifiers may repeat across separate monthly snapshots.
+  - Earlier filtering or failed casts must not hide relevant duplicate-key conflicts.
+- **Rationale**: Prevents silent overwriting or arbitrary selection of conflicting financial records.
+- **Status**: `Confirmed requirement`
+- **Relevant risks**: Exact accounting when one record fails casting while a same-ID sibling succeeds requires careful fixture design.
+- **Required future verification**: Detailed acceptance fixtures and tests `DF-T006` and `DF-T007` prior to engine implementation.
+
+---
+
+### Decision 4 — Financial Precision
+
+- **Decision ID**: `TD-004`
+- **Problem**: Binary floating-point (`float64`) introduces rounding inaccuracies in currency amounts.
+- **Selected behavior**: Financial calculations require exact decimal representations (`Decimal` / fixed-scale decimal types). Ordinary binary floating-point arithmetic must not be used for financial calculations. Currency, scale, rounding, and representation policies must be explicitly specified before production implementation.
+- **Rationale**: Exact arithmetic is mandatory for trustworthy financial reporting.
+- **Status**: `Confirmed requirement` (Polars/Excel decimal fidelity: `Pending experiment`)
+- **Relevant risks**: Excel numeric cells store IEEE-754 floats internally in many workbooks, risking precision drift during ingestion or export.
+- **Required future verification**: Part 0.3 Excel/Polars decimal ingestion/export precision experiments and tests `DF-T001`, `DF-T002`.
+
+---
+
+### Decision 5 — Monthly Processing Semantics
+
+- **Decision ID**: `TD-005`
+- **Problem**: Appending recurring monthly files creates complex partial-state and deduplication bugs in an MVP.
+- **Selected behavior**: MVP monthly runs use **snapshot replacement** (never appending incoming data to previous monthly snapshots). Each successful execution produces a separate immutable processed version, and prior successful outputs remain accessible until explicitly deleted.
+- **Rationale**: Simplifies reproducibility, rollback, and auditability for v0.1.0.
+- **Status**: `Confirmed requirement`
+- **Relevant risks**: Users expecting cumulative multi-month tables must wait for deferred append/incremental ingestion.
+- **Required future verification**: Pipeline versioning and execution history verification in Phases 4–5.
+
+---
+
+### Decision 6 — Version-Specific Approval
+
+- **Decision ID**: `TD-006`
+- **Problem**: Silent pipeline evolution or automatic propagation of one-off fixes compromises auditability.
+- **Selected behavior**: Users approve a specific pipeline version. Approved deterministic transformations run automatically inside a manually triggered run. Unexpected recovery requires separate explicit approval bound to the specific source snapshot, pipeline version, and proposed mapping. One-time recovery must never silently become a permanent pipeline rule.
+- **Rationale**: Separates pre-approved deterministic logic from exceptional human recovery decisions.
+- **Status**: `Confirmed requirement`
+- **Relevant risks**: Coupling approval bindings incorrectly could accidentally reuse a stale recovery mapping on a new snapshot.
+- **Required future verification**: Approval-binding tests in Phase 4.3 and Phase 5.4.
+
+---
+
+### Decision 7 — Conservative Rename Detection
+
+- **Decision ID**: `TD-007`
+- **Problem**: Column renames break recurring workflows, yet aggressive auto-mapping risks mapping semantically unrelated columns.
+- **Selected behavior**: Suggest a possible rename only when all hold:
+  1. Exactly one expected column is missing.
+  2. Exactly one unexpected column is present.
+  3. Candidate values are compatible with the expected type.
+  4. The proposed destination does not conflict with an existing column.
+  Type compatibility is not proof of semantic equivalence; human confirmation is mandatory. Ambiguous or incompatible changes never trigger automatic recovery. Approved mappings must be revalidated; rejected or expired approvals terminate the run without publishing. A **24-hour** approval expiry is recorded as a provisional policy.
+- **Rationale**: Minimizes false-positive mappings while giving users clear recovery choices.
+- **Status**: `Confirmed requirement` (24-hour approval expiry: `Provisional policy`)
+- **Relevant risks**: Multi-column renames fall back to manual intervention in MVP; 24-hour expiry UX needs validation for intermittent solo/NGO users.
+- **Required future verification**: Acceptance tests `DF-T008`, `DF-T009`, `DF-T010`, and expiry verification in Phase 5.4.
+
+---
+
+### Decision 8 — Crash-Safe Publication
+
+- **Decision ID**: `TD-008`
+- **Problem**: Filesystem writes and SQLite transactions are not jointly atomic; a crash mid-publish can corrupt or overwrite the latest valid output.
+- **Selected behavior**: Every run receives a unique run ID and output location. Publication must:
+  - Stage output on the same filesystem.
+  - Validate output integrity and calculate a checksum.
+  - Publish without overwriting an existing run output.
+  - Update successful execution metadata and the latest-output pointer transactionally.
+  - Preserve the previous successful output if the new run fails.
+  - Reconcile incomplete publications and orphaned files after a crash.
+- **Rationale**: Protects users from losing known-good outputs during crashes or power loss.
+- **Status**: `Approved design direction` (`Pending experiment`)
+- **Relevant risks**: Windows file-locking semantics and cross-boundary SQLite/filesystem state drift after crashes.
+- **Required future verification**: Part 0.5 crash-boundary experiments and tests `DF-T011`, `DF-T012`.
+
+---
+
+### Decision 9 — Deletion and Privacy
+
+- **Decision ID**: `TD-009`
+- **Problem**: Immutable snapshots must still allow complete user-initiated deletion without leaking source data in logs or metadata.
+- **Selected behavior**: Complete dataset deletion must remove original files, processed outputs, quarantined records, cached previews, temporary artifacts, dataset-specific recovery mappings, original filenames, sensitive data-derived logs, and metadata dependencies. Only minimal, non-sensitive deletion audit information remains. Lighthouse must not promise removal of external exports, backups, or forensic secure erasure.
+- **Rationale**: Balances auditability with honest data-removal guarantees.
+- **Status**: `Confirmed requirement`
+- **Relevant risks**: Residual filenames or sample values in logs/SQLite tables if audit schemas are not strictly isolated.
+- **Required future verification**: Acceptance tests `DF-T013` and `DF-T014` in Phase 2.4.
+
+---
+
+### Decision 10 — Version Naming
+
+- **Decision ID**: `TD-010`
+- **Problem**: Coupling documentation revision numbers to software release versions creates confusion.
+- **Selected behavior**: Documentation revisions and software releases remain independent:
+  - `Master Project Blueprint v0.2` — Existing planning document (absent from workspace).
+  - `Technical Decision Addendum 001` — Reliability decisions (absent from workspace).
+  - `Lighthouse v0.1.0` — Core MVP.
+  - `Lighthouse v0.2.0` — Future engineering expansion.
+  - `Lighthouse v0.3.0` — Future automation expansion.
+  - `Lighthouse v1.0.0` — First stable major release.
+  Intermediate development milestones are not mandatory public releases.
+- **Rationale**: Keeps release semantics clear for contributors and users.
+- **Status**: `Confirmed requirement`
+- **Relevant risks**: Low; requires discipline in changelog/release tagging.
+- **Required future verification**: Release gate in Phase 7.3.
+
+---
+
+### Technology Assessment Addendum (Part 0.3 Ingestion Feasibility)
+
+*(Based on `EXP-02A`–`EXP-02H` in `lighthouse-lab`; detailed findings in [EXPERIMENT_02_INGESTION_SUMMARY.md](EXPERIMENT_02_INGESTION_SUMMARY.md).)*
+
+- **Polars (`2.2.0`) — CSV & Dataframe Engine**: `Supported by initial experiment` (conditional).
+  - *Evidence*: Raw-string mode (`infer_schema=False`) preserved leading-zero IDs, Unicode, BOM, and quoted newlines; `Decimal(18, 2)` matched Python `Decimal` sums and rejected invalid financial strings under `strict=True`.
+  - *Rejected configurations*: Default `infer_schema=True` (corrupts `"000001"` to `Int64(1)` and casts money to `Float64`), `truncate_ragged_lines=True` (silently drops fields), and `ignore_errors=True`.
+  - *Requires additional verification*: Pre-cast fractional scale guard (because `strict_cast(Decimal(18, 2))` silently truncated `"12.345"` to `12.34`), duplicate/empty header rejection, and Part 0.4 memory/throughput benchmarks (`Pending performance validation`, `Pending cross-platform verification`).
+- **fastexcel (`0.22.0` / Polars `calamine` engine) — `.xlsx` Reader**: `Supported by initial experiment` (conditional).
+  - *Evidence*: Cleanly enumerated worksheets, raised errors on missing/empty/corrupt `.xlsx` files, and preserved Unicode, dates, and text IDs.
+  - *Risks requiring Phase 2.2 safeguards*: Uncached formula cells returned `0` (`Int64`), numeric cells formatted as `"000000"` extracted as `Int64(1)`, duplicate headers were auto-renamed (`amount_1`), and merged banner rows shifted headers.
+- **XlsxWriter (`3.3.5`) — `.xlsx` Writer**: `Supported by initial experiment`.
+  - *Evidence*: Produced deterministic multi-sheet/formula/date fixtures and preserved `=`, `+`, `-`, `@` strings as literal text under `{"strings_to_formulas": False}` and `DataFrame.write_excel`.
+  - *Requires additional verification*: Larger export memory behavior in Part 0.4 (`Pending performance validation`).
+- **psutil (`7.2.2`) — Process & System Resource Telemetry**: `Supported by initial experiment`.
+  - *Evidence*: Accurately measured host RAM gates and child process-tree RSS (`~53.6–55.5 MiB` for 100–1,000-row Polars runs on Windows, accounting for the `uv` venv launcher spawning the child Python interpreter).
+
+---
+
+### Technology Assessment Addendum (Part 0.4 Processing, Storage & Adaptive Policy)
+
+*(Based on `EXP-03A`–`EXP-03H` in `lighthouse-lab`; full summary in [EXPERIMENT_03_PROCESSING_STORAGE_SUMMARY.md](EXPERIMENT_03_PROCESSING_STORAGE_SUMMARY.md).)*
+
+- **Polars (`2.2.0`) — Eager / Lazy / Streaming Engine**: `CONDITIONAL` (`Supported by initial experiment`, `Pending performance validation` at 10k+ rows).
+  - *Evidence*: Eager, `LazyFrame.collect()`, and `LazyFrame.collect(engine="streaming")` produced identical `Decimal(18, 2)` outputs across `1,000` rows (`2,582,990.85` INR). Six transformation candidates and mutually exclusive row accounting (`8 = 2 + 2 + 4`) verified. Pre-cast regex/digit guard prevented silent `12.345 -> 12.34` truncation.
+  - *Rejected configurations*: Unvalidated direct `cast(Decimal(18, 2))` on raw financial strings (silently truncates excess scale), arbitrary duplicate resolution via `unique(..., keep="first"/"last")` before conflict detection.
+- **Parquet (Polars native, `zstd` compression)**: `RECOMMENDED FOR PRODUCTION DESIGN` (`Pending performance validation` at 10k+ rows).
+  - *Evidence*: `zstd` compressed `1,000` rows `9.749x` vs CSV (`8,539 B` vs `83,247 B`) while preserving leading-zero `String` IDs, Unicode, `Date`, `Decimal(18, 2)`, `Boolean`, and `""` vs `None`; missing/empty/corrupt Parquet files raised explicit errors.
+- **SQLite (`sqlite3` stdlib)**: `RECOMMENDED FOR PRODUCTION DESIGN` (for local metadata/audit state; Part 0.5 crash-boundary verification required).
+  - *Evidence*: Verified file-backed persistence, `PRAGMA foreign_keys = ON`, PK/FK enforcement, commit/rollback, JSON config storage, and `WAL` mode on `D:\`.
+- **DuckDB**: `NOT NEEDED` (`REJECTED CONFIGURATION` for MVP addition) — No capability or performance gap observed that justifies a second processing engine.
+- **Amended Laboratory Resource Policy**: Developer-authorized adaptive scaling replaces fixed `0.75`/`1.5`/`2.0 GiB` stop gates. Correctness work proceeds sequentially on the `~7.69 GiB` host; scaling beyond `1,000` rows occurs only when observed RSS, duration, and available RAM headroom remain safe (`10k` and `100k` deferred at `0.157 GiB` available RAM).
+
+---
+
+### Technology Assessment Addendum (Part 0.5 Reliability & Financial Boundaries)
+
+*(Based on `EXP-04A`–`EXP-04H` in `lighthouse-lab`; consolidated in [EXPERIMENT_04_RELIABILITY_SUMMARY.md](EXPERIMENT_04_RELIABILITY_SUMMARY.md) and [PHASE_0_FEASIBILITY_DECISIONS.md](PHASE_0_FEASIBILITY_DECISIONS.md).)*
+
+- **Financial overflow & grammar boundaries**: Polars `Decimal(18, 2)` widens aggregates to `Decimal(38, 2)` and fails loudly (`ComputeError`) if `38` digits overflow; **`Int64` minor-unit sums silently wrap** (`(2**63 - 1) + 1 -> -9223372036854775808`), making `Int64` unsafe for unguarded financial aggregation. Pre-cast regex must use ASCII `[0-9]` (`re.ASCII`) so Unicode digits like `"५००.००"` are explicitly rejected.
+- **No-overwrite publication on Windows**: `os.link` raised `PermissionError: [WinError 5]` inside the Windows sandbox; exclusive `run_id` directory reservation (`mkdir(exist_ok=False)`) combined with same-filesystem `fsync` staging and `os.replace` provides portable no-clobber publication.
+- **Process crash vs power-loss durability**: SQLite `WAL` + `synchronous=FULL` + single-transaction pointer updates + idempotent reconciliation recovered cleanly from abrupt `os._exit(99)` process crashes (`after_publish_before_sqlite_commit` and `after_sqlite_commit_before_return`), without claiming hardware power-loss durability.
+- **Deletion & privacy boundaries**: Ownership-validated directory deletion plus SQLite row deletion keeps shared pipelines and unrelated datasets intact, but does not forensically wipe SQLite WAL/freelist pages, external backups, or SSD blocks.
+
+---
+
+### Production Architecture Addendum (Part 1.1 Foundation)
+
+*(Detailed in [architecture/PRODUCTION_ARCHITECTURE.md](architecture/PRODUCTION_ARCHITECTURE.md).)*
+
+- **Modular-monolith boundary (`Implemented`)**: `backend/` (`lighthouse-engine` `0.1.0.dev0`) uses a `src/` layout separated from `lighthouse-lab/` with its own `pyproject.toml`, `uv.lock`, and `.venv`. `domain` imports only stdlib and `errors`; `backend` never imports `lighthouse-lab`.
+- **Workspace & path containment (`Implemented`)**: `AppConfig` never creates directories on import; `resolve_contained_path()` rejects relative traversals, absolute/drive/UNC paths, symlinks, junctions (`is_junction()`), and escapes outside `workspace_root`.
+- **Structured errors & allowlisted logging (`Implemented`)**: `LighthouseError.to_public_dict()` isolates safe public error codes/messages from `internal_detail`; `log_event()` logs only `ALLOWED_LOG_METADATA_KEYS` rather than relying on regex redaction.
+
+---
+
+### FastAPI Transport & Security Addendum (Part 1.2)
+
+*(Detailed in [architecture/API_FOUNDATION.md](architecture/API_FOUNDATION.md).)*
+
+- **FastAPI `0.165.2` + base Uvicorn `0.55.0` + Pydantic `2.14.4` (`Implemented`)**: Transport boundary isolated inside `lighthouse_engine.api`; static AST tests enforce `domain` and `application` independence from FastAPI/Pydantic.
+- **Part 1.1 security hardening (`Implemented`)**: Opaque IDs and path segments reject Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`9`, `LPT1`–`9`), trailing dots/spaces, and ADS colons; `logging.py` enforces strict value vocabularies/finite-number bounds on allowlisted metadata keys and correlation IDs.
+- **Local-first HTTP security (`Implemented`)**: Default loopback bind (`127.0.0.1:8000`, `--no-access-log`), `TrustedHostMiddleware` (explicit loopback hosts), CORS disabled by default, sanitized `RequestValidationError` (no echoed inputs), and generic `500` payloads. Future mutating routes require `Origin` checks and CSRF-like defenses.
+- **Static type checker selection (`Implemented`)**: Selected `mypy 2.4.1` over `pyright 1.1.414` because `pyright` wraps `nodeenv` and requires runtime `npm` downloads incompatible with offline sandbox runs; `mypy` runs cleanly offline (`0` errors across `24` source files in Part 1.3).
+- **Offline OpenAPI limitation**: `/openapi.json` works offline, while `/docs` Swagger UI relies on external CDN assets unless bundled later.
+- **API transport hardening (Part 1.3 review fixes, `Implemented`)**: Switched `X-Request-ID` to strictly server-generated `req_<16-hex>`, removed echoed validation key paths (`error_count` + `error_types` only), and added `SERVICE_UNAVAILABLE -> 503`. Retained Starlette's `httpx2` deprecation warning note until Starlette stabilizes `httpx2`.
+
+---
+
+### Persistence, Alembic Migrations & Artifact Storage Addendum (Part 1.3)
+
+*(Detailed in [architecture/PERSISTENCE_FOUNDATION.md](architecture/PERSISTENCE_FOUNDATION.md).)*
+
+- **SQLAlchemy `2.1.10` + Alembic `1.20.1` (`Implemented`, MIT)**: Synchronous SQLite engine bound to `<workspace>/metadata/lighthouse.sqlite3` with per-connection PRAGMAs (`foreign_keys=ON`, `synchronous=FULL`, `busy_timeout=5000`, `journal_mode=WAL`) and explicit shutdown `dispose_engine()`.
+- **Controlled Alembic startup (`Implemented`)**: Initial revision `6e11cee40bf5` creates `datasets`, `artifacts`, and `source_snapshots` with composite same-dataset FK (`fk_snapshots_artifact_same_dataset`), non-negative byte checks, and `UtcDateTime` ISO-8601 UTC persistence. Startup upgrades empty/known DBs cleanly and refuses unknown schemas (`DataIntegrityError`) without dropping existing data; `/api/v1/health/ready` remains read-only.
+- **Owned artifact storage & SHA-256 (`Implemented`)**: Opaque-ID workspace-relative paths with Windows/macOS pre-resolve case-collision guards, `O_CREAT | O_EXCL` atomic writes + `os.fsync`, and `65536`-byte streaming SHA-256 checksum/verification. Parquet processing outputs, upload endpoints, and crash-safe publication swaps remain deferred to `Phase 2+`.
+
+---
+
+### Frontend Design System & Visual Identity Addendum (Parts 1.4.1–1.4.2.1)
+
+*(Detailed in [design/DESIGN.md](design/DESIGN.md), [design/stitch/refined/REFINEMENT_REPORT.md](design/stitch/refined/REFINEMENT_REPORT.md), and [design/stitch/refined/DESIGN_HANDOFF.md](design/stitch/refined/DESIGN_HANDOFF.md).)*
+
+- **Approved Design Direction (`Modern Engineering Studio`, `Awaiting Final Visual Review`)**: Developer approved the hybrid visual identity (~60% Direction A Engineering Workspace structure, ~30% Direction B Minimal Data Studio clarity & light polish, ~10% Direction C explicit reliability/scope boundaries) with equal Light and Dark theme priority and strict prohibition on generic AI-dashboard chrome.
+- **Contrast & Semantic Hardening**: Replaced Stitch's `#707881` (`4.48:1`) outline color with `#475569` (`7.24:1` on `#F8FAFC`) across [DESIGN.md](design/DESIGN.md); moved foundation scope clarification into neutral Sky Info banners (`#0369A1`/`#F0F9FF` L, `#38BDF8`/`#112236` D), reserving Amber strictly for warnings (`503`/stale) and the geometric Lighthouse beacon lantern SVG mark.
+- **Reference Quarantine**: Stitch `reference/*.html` exports use external Tailwind CDN scripts and Google Fonts URLs strictly for design inspection; Part 1.4.3 production React builds must bundle tokens, CSS custom properties, fonts, and icons offline without copying CDN script tags.
+- **Unchanged Gate Boundaries (`Parts 1.4.1–1.4.2.1`)**: `0/10` potential-user outreach remains open prior to locking Phase 2–6 feature workflows, and all `DF-T001`–`DF-T015` acceptance tests remain `NOT IMPLEMENTED`.
+
+---
+
+### Frontend Application Foundation Addendum (`Part 1.4.3`)
+
+*(Detailed in [architecture/FRONTEND_FOUNDATION.md](architecture/FRONTEND_FOUNDATION.md) and [../frontend/README.md](../frontend/README.md).)*
+
+- **Locked Stack & Offline Bundling (`Implemented`, MIT / SIL OFL 1.1)**: React `19.3.1`, TypeScript `5.9.3` (strict + `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`), Vite `6.4.6`, Tailwind CSS `4.3.5` (`@tailwindcss/vite`), React Router `7.18.7`, TanStack Query `5.108.5`, Lucide React `0.511.0`, and Radix Dialog/Tooltip primitives with self-hosted `@fontsource/inter` (`5.3.0`) and `@fontsource/jetbrains-mono` (`5.3.0`, SIL OFL 1.1) and zero external runtime CDNs.
+- **Same-Origin Dev Proxy & Runtime Contract Client (`Implemented`)**: `frontend/vite.config.ts` binds loopback `127.0.0.1:5173` and forwards `/api` to `http://127.0.0.1:8000` (`changeOrigin: true`), preserving FastAPI's `TrustedHostMiddleware` and empty-by-default CORS rules. `frontend/src/lib/api/client.ts` enforces bounded `5000ms` timeouts, `AbortSignal` cleanup, strict runtime schema guards matching `backend/src/lighthouse_engine/api/schemas.py`, and explicit HTML/raw-error suppression.
+- **Offline Workspace Verification (`pnpm-workspace.yaml`)**: `frontend/pnpm-workspace.yaml` enables `esbuild` build scripts (`allowBuilds: { esbuild: true }`) and sets `verifyDepsBeforeRun: false` so offline checks (`pnpm typecheck`, `pnpm lint`, `pnpm test:run`, `pnpm build`) execute inside sandboxed terminals after `pnpm install --frozen-lockfile`.
+
+### Frontend Audit, Proxy Hardening & Browser Verification Addendum (`Part 1.4.4`)
+
+*(Detailed in [architecture/FRONTEND_VERIFICATION.md](architecture/FRONTEND_VERIFICATION.md).)*
+
+- **Deterministic Proxy Failure Distinction**: `frontend/vite.config.ts` attaches `configureApiProxy()` before Vite's internal error listener (`!res.headersSent && !res.writableEnded`) to emit `502`/`504` JSON `{ proxy_error: { code, message } }` with `X-Lighthouse-Proxy-Error: true` and no fabricated `X-Request-ID`. The frontend distinguishes Vite proxy downtime (`proxy_unavailable`), unmarked `502`/`504` HTML gateways (`gateway_error`), genuine backend `500`s (`http_error`), safe HTTP `503` `ErrorResponse` fallback (`"unknown"` checks), body-stream timeouts, and request cancellations without leaking raw HTML/tracebacks.
+- **Browser Verification Scope & Future Production Serving**: Core layout, contrast, keyboard/drawer focus restoration, theme switching, offline asset loading, and live failure/recovery states are verified in headless Google Chrome `158.0.8127.108` on Windows (`1440×900`–`320×800`). Non-Windows OSes, Firefox/Safari, standalone serving of `frontend/dist/` by FastAPI, and future mutation security (`Origin`, `Host`, CSRF protections) remain deferred.
+
+---
+
+### Secure File Ingestion & Mutation Security Addendum (`Part 2.1`)
+
+*(Detailed in [architecture/SECURE_INGESTION.md](architecture/SECURE_INGESTION.md).)*
+
+- **Raw Octet-Stream Transport & Local Mutation Defense (`Implemented`)**: `GET /api/v1/security/mutation-token` and `POST /api/v1/datasets/ingest` enforce `TrustedHostMiddleware`, empty CORS, `Origin`/`Sec-Fetch-Site` checks against `AppConfig.trusted_origins` (default `("http://127.0.0.1:5173",)`) or explicit `X-Lighthouse-Client: cli` policy, custom header `X-Lighthouse-Request: 1`, process-scoped `X-Lighthouse-Mutation-Token`, `Content-Type: application/octet-stream`, `Idempotency-Key`, and `X-Lighthouse-Filename` sanitization without buffering uploads via multipart parsing.
+- **Bounded Envelopes & Immutable Snapshots (`Implemented`)**: Enforces `IngestionPolicy` (`25 MiB` default raw size, `512 MiB` free-disk headroom, idle/total streaming timeouts), incremental UTF-8 CSV checks preserving exact bytes/BOM, stdlib ZIP EOCD + OOXML inspection without extraction (`max_xlsx_entries=2048`, `200 MiB` expanded / `100 MiB` member / `250x` ratio limits, no external `.rels`, macros, symlinks, encrypted archives, or XML entities), `ingestion_records` Alembic migration (`2a4f9d7c1b08`), workspace ingestion lock, and startup/idempotent crash reconciliation.
+- **Unchanged Scope & Gate Boundaries**: `Part 2.2` spreadsheet parsing, `Part 2.3` listing/preview, `Part 2.4` deletion, `Phase 3+` pipelines, upload UI (`0/10` outreach gate), and acceptance tests `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`.

@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Lighthouse — Overview</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "secondary-fixed": "#95f8a7",
+            "on-secondary-fixed": "#00210a",
+            "on-tertiary": "#ffffff",
+            "on-surface": "#131c2b",
+            "error-container": "#ffdad6",
+            "outline": "#707881",
+            "surface-container-highest": "#dae2f8",
+            "inverse-surface": "#283141",
+            "error": "#ba1a1a",
+            "surface-tint": "#006399",
+            "on-secondary-fixed-variant": "#005323",
+            "inverse-on-surface": "#ecf0ff",
+            "primary-container": "#0369a1",
+            "secondary-fixed-dim": "#79db8d",
+            "on-surface-variant": "#40474f",
+            "on-primary-fixed-variant": "#004b74",
+            "secondary-container": "#92f5a4",
+            "on-error-container": "#93000a",
+            "tertiary-container": "#805f00",
+            "surface-container-low": "#f0f3ff",
+            "tertiary-fixed": "#ffdf9f",
+            "primary-fixed": "#cde5ff",
+            "primary": "#00507d",
+            "on-secondary": "#ffffff",
+            "surface-bright": "#f9f9ff",
+            "surface-variant": "#dae2f8",
+            "tertiary-fixed-dim": "#f9bd22",
+            "on-primary": "#ffffff",
+            "on-tertiary-fixed-variant": "#5c4300",
+            "tertiary": "#634800",
+            "on-background": "#131c2b",
+            "secondary": "#006d30",
+            "surface-container-lowest": "#ffffff",
+            "background": "#f9f9ff",
+            "outline-variant": "#c0c7d1",
+            "surface-container": "#e8eeff",
+            "on-primary-container": "#cbe4ff",
+            "surface-container-high": "#e0e8fe",
+            "surface": "#f9f9ff",
+            "on-error": "#ffffff",
+            "inverse-primary": "#94ccff",
+            "on-primary-fixed": "#001d32",
+            "on-tertiary-fixed": "#261a00",
+            "primary-fixed-dim": "#94ccff",
+            "on-tertiary-container": "#ffde9d",
+            "on-secondary-container": "#007233",
+            "surface-dim": "#d1daef"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "space-md": "1rem",
+            "space-lg": "1.5rem",
+            "space-xs": "0.25rem",
+            "gutter": "1rem",
+            "space-xl": "2rem",
+            "margin": "1.5rem",
+            "space-sm": "0.5rem"
+          },
+          "fontFamily": {
+            "caption": ["Inter"],
+            "body-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "label-lg": ["Inter"],
+            "headline-md": ["Inter"],
+            "body-lg": ["Inter"],
+            "label-mono": ["JetBrains Mono"],
+            "body-sm": ["Inter"],
+            "label-md": ["Inter"],
+            "headline-sm": ["Inter"]
+          },
+          "fontSize": {
+            "caption": ["11px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "400" }],
+            "body-md": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "headline-lg": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "headline-md": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "body-lg": ["15px", { "lineHeight": "22px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "label-mono": ["12px", { "lineHeight": "16px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "headline-sm": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "600" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 18px;
+      line-height: 1;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-background text-on-surface font-body-md text-body-md antialiased selection:bg-primary-fixed selection:text-on-primary-fixed">
+<div class="flex h-screen w-screen overflow-hidden">
+<aside class="flex flex-col justify-between w-60 h-screen px-space-md py-space-md bg-surface-container-lowest dark:bg-inverse-surface border-r border-outline-variant dark:border-outline shrink-0">
+<div class="flex flex-col gap-space-lg">
+<div class="flex items-center gap-space-sm px-space-sm py-space-xs">
+<div aria-label="Lighthouse logo" class="relative flex items-center justify-center w-7 h-7 rounded-lg bg-surface-container-low border border-outline-variant shrink-0">
+<svg fill="none" height="16" viewbox="0 0 16 16" width="16" xmlns="http://www.w3.org/2000/svg">
+<path d="M8 2L10.5 13H5.5L8 2Z" stroke="#0B1423" stroke-linejoin="round" stroke-width="1.4"></path>
+<path d="M4.5 13H11.5" stroke="#0B1423" stroke-linecap="round" stroke-width="1.4"></path>
+<circle cx="8" cy="5.5" fill="#FBBF24" r="1.4"></circle>
+</svg>
+</div>
+<div class="flex flex-col">
+<span class="text-headline-md font-headline-md text-on-surface dark:text-inverse-on-surface leading-none">Lighthouse</span>
+<span class="text-caption font-caption text-on-surface-variant dark:text-surface-variant mt-0.5">Local Data Studio</span>
+</div>
+</div>
+<nav aria-label="Primary Navigation" class="flex flex-col gap-space-xs">
+<a aria-current="page" class="flex items-center gap-space-sm px-space-sm py-2 rounded-lg bg-surface-container-low text-primary dark:text-inverse-primary font-semibold text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined" data-icon="dashboard">dashboard</span>
+<span>Overview</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-2 rounded-lg text-on-surface-variant dark:text-surface-variant hover:bg-surface-container-low dark:hover:bg-surface-variant hover:text-on-surface dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined" data-icon="table_chart">table_chart</span>
+<span>Datasets</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-2 rounded-lg text-on-surface-variant dark:text-surface-variant hover:bg-surface-container-low dark:hover:bg-surface-variant hover:text-on-surface dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined" data-icon="account_tree">account_tree</span>
+<span>Pipelines</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-2 rounded-lg text-on-surface-variant dark:text-surface-variant hover:bg-surface-container-low dark:hover:bg-surface-variant hover:text-on-surface dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined" data-icon="play_circle">play_circle</span>
+<span>Executions</span>
+</a>
+</nav>
+</div>
+<div class="flex flex-col gap-space-xs pt-space-md border-t border-outline-variant dark:border-outline">
+<a class="flex items-center gap-space-sm px-space-sm py-2 rounded-lg text-on-surface-variant dark:text-surface-variant hover:bg-surface-container-low dark:hover:bg-surface-variant hover:text-on-surface dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+<span>System &amp; Settings</span>
+</a>
+<button class="flex items-center justify-between w-full px-space-sm py-2 rounded-lg text-on-surface-variant dark:text-surface-variant hover:bg-surface-container-low dark:hover:bg-surface-variant hover:text-on-surface dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" id="theme-toggle" type="button">
+<span class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined" data-icon="dark_mode">dark_mode</span>
+<span>Theme</span>
+</span>
+<span class="text-label-md font-label-md text-on-surface-variant bg-background px-2 py-0.5 rounded-lg border border-outline-variant" id="theme-label">Light</span>
+</button>
+</div>
+</aside>
+<div class="flex flex-col flex-1 min-w-0 h-screen overflow-hidden">
+<header class="flex justify-between items-center w-full h-12 px-space-lg bg-surface-container-lowest dark:bg-inverse-surface border-b border-outline-variant dark:border-outline shrink-0">
+<h1 class="text-headline-lg font-headline-lg text-on-surface dark:text-inverse-on-surface">Overview</h1>
+<div class="inline-flex items-center gap-space-sm px-2.5 py-1 rounded-full bg-background border border-outline-variant text-label-md font-label-md text-on-surface-variant">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span>Local App · Ready</span>
+</div>
+</header>
+<main class="flex-1 overflow-y-auto px-space-lg py-space-lg">
+<div class="max-w-[1040px] mx-auto flex flex-col gap-space-lg">
+<section>
+<p class="text-body-lg font-body-lg text-on-surface-variant">
+              When incoming spreadsheets change, reusable workflows should never fail silently.
+            </p>
+</section>
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col gap-space-md">
+<div class="flex items-center justify-between">
+<h2 class="text-headline-md font-headline-md text-on-surface">Workspace Readiness</h2>
+</div>
+<ul class="divide-y divide-outline-variant border-t border-b border-outline-variant">
+<li class="flex items-center gap-space-sm py-2.5">
+<span class="material-symbols-outlined text-secondary" data-icon="check_circle">check_circle</span>
+<span class="text-body-md font-body-md text-on-surface">Local API is connected</span>
+</li>
+<li class="flex items-center gap-space-sm py-2.5">
+<span class="material-symbols-outlined text-secondary" data-icon="check_circle">check_circle</span>
+<span class="text-body-md font-body-md text-on-surface">Configuration is valid</span>
+</li>
+<li class="flex items-center gap-space-sm py-2.5">
+<span class="material-symbols-outlined text-secondary" data-icon="check_circle">check_circle</span>
+<span class="text-body-md font-body-md text-on-surface">Workspace folder is available</span>
+</li>
+<li class="flex items-center gap-space-sm py-2.5">
+<span class="material-symbols-outlined text-secondary" data-icon="check_circle">check_circle</span>
+<span class="text-body-md font-body-md text-on-surface">Database is ready</span>
+</li>
+<li class="flex items-center gap-space-sm py-2.5">
+<span class="material-symbols-outlined text-secondary" data-icon="check_circle">check_circle</span>
+<span class="text-body-md font-body-md text-on-surface">Schema is up to date</span>
+</li>
+</ul>
+<div class="flex flex-col gap-space-sm">
+<div class="flex flex-wrap items-center justify-between gap-space-sm">
+<button aria-expanded="false" class="inline-flex items-center gap-space-xs text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-150" id="tech-details-toggle" type="button">
+<span class="material-symbols-outlined transition-transform duration-150" data-icon="chevron_right" id="tech-details-chevron">chevron_right</span>
+<span>Technical details</span>
+</button>
+<span class="text-label-mono font-label-mono text-on-surface-variant bg-background px-2 py-0.5 rounded-lg border border-outline-variant">
+                  Version 0.1.0.dev0 · API v1 · Local single-user mode
+                </span>
+</div>
+<div class="hidden mt-1 p-space-sm rounded-lg bg-background border border-outline-variant text-body-sm font-body-sm text-on-surface-variant" id="tech-details-panel">
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-space-sm">
+<div>
+<span class="text-label-md font-label-md text-on-surface">Runtime</span>
+<p class="font-label-mono text-label-mono mt-0.5">http://127.0.0.1:8000</p>
+</div>
+<div>
+<span class="text-label-md font-label-md text-on-surface">Storage Engine</span>
+<p class="font-label-mono text-label-mono mt-0.5">SQLite (WAL) · Local Workspace</p>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section class="flex flex-col gap-space-md">
+<h2 class="text-headline-md font-headline-md text-on-surface">Upcoming Capabilities (Not Yet Implemented)</h2>
+<div class="grid grid-cols-1 md:grid-cols-3 gap-space-md">
+<article class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-sm">
+<div class="flex items-start justify-between gap-space-sm">
+<h3 class="text-headline-sm font-headline-sm text-on-surface">Datasets &amp; Snapshots</h3>
+<span class="shrink-0 px-2 py-0.5 rounded-lg bg-background border border-outline-variant text-label-md font-label-md text-on-surface-variant">Planned</span>
+</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">
+                    Import CSV and Excel files while keeping an untouched original snapshot.
+                  </p>
+</div>
+</article>
+<article class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-sm">
+<div class="flex items-start justify-between gap-space-sm">
+<h3 class="text-headline-sm font-headline-sm text-on-surface">Linear Pipelines</h3>
+<span class="shrink-0 px-2 py-0.5 rounded-lg bg-background border border-outline-variant text-label-md font-label-md text-on-surface-variant">Planned</span>
+</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">
+                    Build repeatable cleaning steps with plain-English rules and explicit version approval.
+                  </p>
+</div>
+</article>
+<article class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-sm">
+<div class="flex items-start justify-between gap-space-sm">
+<h3 class="text-headline-sm font-headline-sm text-on-surface">Executions &amp; Safe Recovery</h3>
+<span class="shrink-0 px-2 py-0.5 rounded-lg bg-background border border-outline-variant text-label-md font-label-md text-on-surface-variant">Planned</span>
+</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">
+                    Isolate questionable rows in quarantine and approve column rename recovery before publishing.
+                  </p>
+</div>
+</article>
+</div>
+</section>
+</div>
+</main>
+</div>
+</div>
+<script>
+    const techToggle = document.getElementById('tech-details-toggle');
+    const techPanel = document.getElementById('tech-details-panel');
+    const techChevron = document.getElementById('tech-details-chevron');
+
+    if (techToggle && techPanel && techChevron) {
+      techToggle.addEventListener('click', () => {
+        const isExpanded = techToggle.getAttribute('aria-expanded') === 'true';
+        techToggle.setAttribute('aria-expanded', String(!isExpanded));
+        techPanel.classList.toggle('hidden');
+        techChevron.style.transform = isExpanded ? 'rotate(0deg)' : 'rotate(90deg)';
+      });
+    }
+  </script>
+</body></html>

@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Lighthouse — Overview</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-primary-fixed-variant": "#004b74",
+            "on-primary-fixed": "#001d32",
+            "inverse-surface": "#283141",
+            "on-tertiary-container": "#ffde9d",
+            "on-tertiary-fixed-variant": "#5c4300",
+            "on-tertiary": "#ffffff",
+            "secondary": "#006d30",
+            "surface-tint": "#006399",
+            "on-secondary-fixed": "#00210a",
+            "tertiary-fixed-dim": "#f9bd22",
+            "error": "#ba1a1a",
+            "surface": "#f9f9ff",
+            "on-tertiary-fixed": "#261a00",
+            "tertiary-fixed": "#ffdf9f",
+            "surface-dim": "#d1daef",
+            "tertiary-container": "#805f00",
+            "outline": "#707881",
+            "on-secondary-fixed-variant": "#005323",
+            "error-container": "#ffdad6",
+            "on-error-container": "#93000a",
+            "surface-bright": "#f9f9ff",
+            "secondary-container": "#92f5a4",
+            "inverse-on-surface": "#ecf0ff",
+            "background": "#f9f9ff",
+            "on-secondary-container": "#007233",
+            "surface-container-highest": "#dae2f8",
+            "primary-container": "#0369a1",
+            "inverse-primary": "#94ccff",
+            "secondary-fixed": "#95f8a7",
+            "tertiary": "#634800",
+            "on-primary-container": "#cbe4ff",
+            "outline-variant": "#c0c7d1",
+            "primary-fixed-dim": "#94ccff",
+            "primary": "#00507d",
+            "primary-fixed": "#cde5ff",
+            "secondary-fixed-dim": "#79db8d",
+            "surface-variant": "#dae2f8",
+            "on-secondary": "#ffffff",
+            "surface-container-low": "#f0f3ff",
+            "on-primary": "#ffffff",
+            "surface-container": "#e8eeff",
+            "on-surface": "#131c2b",
+            "surface-container-high": "#e0e8fe",
+            "surface-container-lowest": "#ffffff",
+            "on-background": "#131c2b",
+            "on-surface-variant": "#40474f",
+            "on-error": "#ffffff"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "space-md": "1rem",
+            "gutter": "1rem",
+            "margin": "1.5rem",
+            "space-lg": "1.5rem",
+            "space-sm": "0.5rem",
+            "space-xl": "2rem",
+            "space-xs": "0.25rem"
+          },
+          "fontFamily": {
+            "headline-md": ["Inter"],
+            "label-mono": ["JetBrains Mono"],
+            "caption": ["Inter"],
+            "headline-sm": ["Inter"],
+            "label-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "label-lg": ["Inter"],
+            "body-sm": ["Inter"],
+            "body-md": ["Inter"],
+            "body-lg": ["Inter"]
+          },
+          "fontSize": {
+            "headline-md": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-mono": ["12px", { "lineHeight": "16px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "caption": ["11px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "400" }],
+            "headline-sm": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "600" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "headline-lg": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "body-md": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "body-lg": ["15px", { "lineHeight": "22px", "letterSpacing": "0em", "fontWeight": "400" }]
+          }
+        }
+      }
+    };
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body-md text-body-md antialiased selection:bg-primary-fixed selection:text-on-primary-fixed">
+<div class="flex min-h-screen w-full">
+<!-- SideNavBar -->
+<aside class="bg-on-surface dark:bg-inverse-surface docked full-height left-0 w-56 shrink-0 border-r border-outline-variant dark:border-outline flex flex-col justify-between h-screen px-space-md py-space-lg sticky top-0">
+<div class="flex flex-col gap-space-lg">
+<!-- Brand Header -->
+<div class="flex items-start gap-space-sm px-space-xs">
+<div class="relative flex items-center justify-center w-8 h-8 rounded-lg bg-primary/30 border border-outline/40 shrink-0 mt-0.5" title="Lighthouse logo with amber beacon">
+<span aria-hidden="true" class="material-symbols-outlined text-on-primary text-[18px]">explore</span>
+<span aria-hidden="true" class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-tertiary-fixed-dim ring-2 ring-on-surface"></span>
+</div>
+<div class="flex flex-col">
+<span class="text-headline-md font-headline-md text-on-primary dark:text-inverse-on-surface tracking-tight">Lighthouse</span>
+<span class="text-caption font-caption text-outline-variant dark:text-surface-variant">Navigate data with confidence</span>
+</div>
+</div>
+<!-- Primary Navigation -->
+<nav aria-label="Primary" class="flex flex-col gap-space-xs">
+<a aria-current="page" class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg bg-primary-container/25 text-on-primary dark:text-inverse-on-surface font-semibold text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined text-[18px] text-primary-fixed dark:text-inverse-primary" data-icon="dashboard" style="font-variation-settings: 'FILL' 1;">dashboard</span>
+<span>Overview</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-outline-variant dark:text-surface-variant hover:text-on-primary dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined text-[18px]" data-icon="database">database</span>
+<span>Datasets</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-outline-variant dark:text-surface-variant hover:text-on-primary dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined text-[18px]" data-icon="account_tree">account_tree</span>
+<span>Pipelines</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-outline-variant dark:text-surface-variant hover:text-on-primary dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined text-[18px]" data-icon="play_circle">play_circle</span>
+<span>Executions</span>
+</a>
+</nav>
+</div>
+<!-- Footer Utility Navigation -->
+<div class="flex flex-col gap-space-xs pt-space-md border-t border-outline/40">
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-outline-variant dark:text-surface-variant hover:text-on-primary dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150" href="#">
+<span class="material-symbols-outlined text-[18px]" data-icon="settings">settings</span>
+<span>System &amp; Settings</span>
+</a>
+<button class="flex items-center justify-between w-full px-space-sm py-space-sm rounded-lg text-outline-variant dark:text-surface-variant hover:text-on-primary dark:hover:text-inverse-on-surface text-label-lg font-label-lg transition-colors duration-150 text-left" id="theme-toggle-btn" type="button">
+<span class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-[18px]" data-icon="contrast">contrast</span>
+<span>Theme</span>
+</span>
+<span class="text-caption font-caption text-outline-variant" id="theme-mode-label">Light</span>
+</button>
+</div>
+</aside>
+<!-- Main Column -->
+<div class="flex-1 flex flex-col min-w-0">
+<!-- TopNavBar: Integrity & Readiness Strip -->
+<header class="bg-surface-container-lowest dark:bg-inverse-surface docked full-width top-0 h-[52px] border-b border-outline-variant dark:border-outline flex items-center justify-between w-full px-space-lg sticky z-10">
+<div class="flex items-center gap-space-md min-w-0">
+<h1 class="text-headline-sm font-headline-sm text-on-surface dark:text-inverse-on-surface font-bold tracking-tight shrink-0">Integrity &amp; Readiness</h1>
+<div aria-hidden="true" class="h-4 w-px bg-outline-variant shrink-0"></div>
+<div class="flex items-center gap-space-md overflow-x-auto">
+<span class="inline-flex items-center gap-space-xs text-label-md font-label-md text-secondary dark:text-secondary-fixed font-medium whitespace-nowrap">
+<span class="material-symbols-outlined text-[15px]" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<span>API: Connected</span>
+</span>
+<span class="inline-flex items-center gap-space-xs text-label-md font-label-md text-secondary dark:text-secondary-fixed font-medium whitespace-nowrap">
+<span class="material-symbols-outlined text-[15px]" style="font-variation-settings: 'FILL' 1;">verified</span>
+<span>Configuration: Valid</span>
+</span>
+<span class="inline-flex items-center gap-space-xs text-label-md font-label-md text-secondary dark:text-secondary-fixed font-medium whitespace-nowrap">
+<span class="material-symbols-outlined text-[15px]" style="font-variation-settings: 'FILL' 1;">folder_check</span>
+<span>Workspace: Available</span>
+</span>
+<span class="inline-flex items-center gap-space-xs text-label-md font-label-md text-secondary dark:text-secondary-fixed font-medium whitespace-nowrap">
+<span class="material-symbols-outlined text-[15px]" style="font-variation-settings: 'FILL' 1;">storage</span>
+<span>Database: Ready</span>
+</span>
+<span class="inline-flex items-center gap-space-xs text-label-md font-label-md text-secondary dark:text-secondary-fixed font-medium whitespace-nowrap">
+<span class="material-symbols-outlined text-[15px]" style="font-variation-settings: 'FILL' 1;">schema</span>
+<span>Schema: Up to Date</span>
+</span>
+</div>
+</div>
+<div class="shrink-0 ml-space-md">
+<span class="inline-flex items-center px-space-sm py-space-xs rounded-lg border border-outline-variant bg-surface text-label-mono font-label-mono text-on-surface-variant">Foundation Stage Only</span>
+</div>
+</header>
+<!-- Main Workspace -->
+<main class="flex-1 p-space-lg flex flex-col gap-space-lg max-w-[1440px] w-full mx-auto">
+<!-- Band 1: Explicit Scope Distinction Banner -->
+<section aria-labelledby="scope-banner-title" class="rounded-xl border border-tertiary-container/40 bg-tertiary-fixed/40 px-space-md py-space-md flex items-start gap-space-md">
+<span class="material-symbols-outlined text-tertiary text-[20px] mt-0.5 shrink-0" style="font-variation-settings: 'FILL' 1;">warning</span>
+<div class="flex flex-col gap-space-xs">
+<h2 class="text-headline-sm font-headline-sm text-on-tertiary-fixed font-semibold" id="scope-banner-title">Foundation Checks Active — Processing Modules Planned</h2>
+<p class="text-body-sm font-body-sm text-on-tertiary-fixed-variant">
+              Backend persistence, configuration loading, and local readiness checks are operational. Dataset validation, quarantine isolation, and pipeline execution checks are not yet implemented—system readiness never implies validated dataset outputs.
+            </p>
+</div>
+</section>
+<!-- Band 2: Two-Column Operational Grid -->
+<section class="grid grid-cols-1 lg:grid-cols-12 gap-gutter">
+<!-- Left Panel: System Foundation Verification -->
+<div class="lg:col-span-7 bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between">
+<div>
+<div class="flex items-center justify-between pb-space-sm mb-space-sm border-b border-outline-variant">
+<div>
+<h2 class="text-headline-md font-headline-md text-on-surface">System Foundation Verification</h2>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Local startup integrity checks for core runtime dependencies</p>
+</div>
+<span class="inline-flex items-center gap-space-xs text-label-mono font-label-mono text-on-surface-variant bg-surface px-space-sm py-space-xs rounded-lg border border-outline-variant">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                  Verified on startup
+                </span>
+</div>
+<!-- 5 Detailed Status Rows -->
+<div class="divide-y divide-outline-variant">
+<div class="py-space-sm flex items-center justify-between gap-space-md">
+<div class="flex flex-col">
+<span class="text-label-lg font-label-lg text-on-surface font-medium">Local API Connection</span>
+<span class="text-body-sm font-body-sm text-on-surface-variant">Loopback HTTP interface bound and responding to health probes</span>
+</div>
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-secondary-container/40 border border-secondary/30 text-secondary text-label-mono font-label-mono shrink-0">PASS</span>
+</div>
+<div class="py-space-sm flex items-center justify-between gap-space-md">
+<div class="flex flex-col">
+<span class="text-label-lg font-label-lg text-on-surface font-medium">Configuration Integrity</span>
+<span class="text-body-sm font-body-sm text-on-surface-variant">Runtime settings parsed with strict schema validation and zero fallback defaults</span>
+</div>
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-secondary-container/40 border border-secondary/30 text-secondary text-label-mono font-label-mono shrink-0">PASS</span>
+</div>
+<div class="py-space-sm flex items-center justify-between gap-space-md">
+<div class="flex flex-col">
+<span class="text-label-lg font-label-lg text-on-surface font-medium">Workspace Storage</span>
+<span class="text-body-sm font-body-sm text-on-surface-variant">Local workspace directory writable with atomic temp-file rename support</span>
+</div>
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-secondary-container/40 border border-secondary/30 text-secondary text-label-mono font-label-mono shrink-0">PASS</span>
+</div>
+<div class="py-space-sm flex items-center justify-between gap-space-md">
+<div class="flex flex-col">
+<span class="text-label-lg font-label-lg text-on-surface font-medium">Database Engine</span>
+<span class="text-body-sm font-body-sm text-on-surface-variant">Embedded metadata store initialized with write-ahead logging enabled</span>
+</div>
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-secondary-container/40 border border-secondary/30 text-secondary text-label-mono font-label-mono shrink-0">PASS</span>
+</div>
+<div class="py-space-sm flex items-center justify-between gap-space-md">
+<div class="flex flex-col">
+<span class="text-label-lg font-label-lg text-on-surface font-medium">Schema Version</span>
+<span class="text-body-sm font-body-sm text-on-surface-variant">Metadata migrations aligned with current application build</span>
+</div>
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-secondary-container/40 border border-secondary/30 text-secondary text-label-mono font-label-mono shrink-0">PASS</span>
+</div>
+</div>
+</div>
+<!-- Expandable Technical Info Toggle -->
+<div class="pt-space-sm mt-space-sm border-t border-outline-variant">
+<button aria-expanded="false" class="inline-flex items-center gap-space-xs text-label-md font-label-md text-primary-container hover:text-primary transition-colors duration-150" id="tech-info-toggle" type="button">
+<span class="material-symbols-outlined text-[16px]" id="tech-info-icon">chevron_right</span>
+<span>Technical Info</span>
+</button>
+<div class="hidden mt-space-sm p-space-sm rounded-lg bg-surface border border-outline-variant text-label-mono font-label-mono text-on-surface-variant space-y-1" id="tech-info-panel">
+<div>Bind Address: 127.0.0.1 (Localhost Only)</div>
+<div>Journal Mode: WAL · Foreign Keys: ON</div>
+<div>Verification Scope: Startup Foundation Only</div>
+</div>
+</div>
+</div>
+<!-- Right Panel: Environment & Error Handling Guarantees -->
+<div class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col gap-space-md">
+<div class="pb-space-sm border-b border-outline-variant">
+<h2 class="text-headline-md font-headline-md text-on-surface">Environment &amp; Error Handling Guarantees</h2>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Runtime identity and explicit failure-surfacing contract</p>
+</div>
+<!-- Structured Metadata -->
+<div class="grid grid-cols-2 gap-space-sm">
+<div class="p-space-sm rounded-lg bg-surface border border-outline-variant">
+<div class="text-caption font-caption text-on-surface-variant">Build Version</div>
+<div class="text-label-mono font-label-mono text-on-surface mt-0.5">Lighthouse 0.1.0.dev0</div>
+</div>
+<div class="p-space-sm rounded-lg bg-surface border border-outline-variant">
+<div class="text-caption font-caption text-on-surface-variant">API Contract</div>
+<div class="text-label-mono font-label-mono text-on-surface mt-0.5">API v1</div>
+</div>
+<div class="p-space-sm rounded-lg bg-surface border border-outline-variant">
+<div class="text-caption font-caption text-on-surface-variant">Execution Mode</div>
+<div class="text-label-mono font-label-mono text-on-surface mt-0.5">Local Single-User</div>
+</div>
+<div class="p-space-sm rounded-lg bg-surface border border-outline-variant">
+<div class="text-caption font-caption text-on-surface-variant">Diagnostics</div>
+<div class="text-label-mono font-label-mono text-on-surface mt-0.5">Request Correlation: Enabled</div>
+</div>
+</div>
+<!-- Failure Surfacing Breakdown -->
+<div class="flex flex-col gap-space-sm">
+<h3 class="text-label-md font-label-md text-on-surface-variant">Zero-Silent-Failure Contract</h3>
+<div class="p-space-sm rounded-lg border border-outline-variant bg-surface flex items-start gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-error mt-1.5 shrink-0"></span>
+<div>
+<div class="text-label-lg font-label-lg text-on-surface">Critical / Halted</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Corrupted state or failed persistence halts execution immediately with correlation ID.</p>
+</div>
+</div>
+<div class="p-space-sm rounded-lg border border-outline-variant bg-surface flex items-start gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-tertiary-container mt-1.5 shrink-0"></span>
+<div>
+<div class="text-label-lg font-label-lg text-on-surface">Warning / Quarantined</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Boundary mismatches isolate affected records without polluting downstream outputs.</p>
+</div>
+</div>
+<div class="p-space-sm rounded-lg border border-outline-variant bg-surface flex items-start gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-primary-container mt-1.5 shrink-0"></span>
+<div>
+<div class="text-label-lg font-label-lg text-on-surface">Blocked / Unapproved Overwrite</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Destructive or unapproved writes are rejected before touching committed snapshots.</p>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- Band 3: Planned MVP Workflow Stages -->
+<section aria-labelledby="planned-stages-title" class="flex flex-col gap-space-sm">
+<div class="flex items-center justify-between">
+<h2 class="text-headline-md font-headline-md text-on-surface" id="planned-stages-title">Planned MVP Workflow Stages (Not Yet Implemented)</h2>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-3 gap-gutter">
+<!-- Stage 1 -->
+<div class="rounded-xl border border-outline-variant/80 bg-surface-container-low/60 p-space-md flex flex-col justify-between gap-space-sm opacity-80">
+<div class="flex items-start justify-between gap-space-sm">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant" data-icon="database">database</span>
+<span class="text-headline-sm font-headline-sm text-on-surface">Stage 1: Datasets</span>
+</div>
+<span class="px-space-sm py-space-xs rounded-lg border border-outline-variant bg-surface-container-lowest text-caption font-caption text-on-surface-variant whitespace-nowrap">Planned — Not Active</span>
+</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Immutable Snapshots — Cryptographically fingerprinted source ingestion with zero silent mutations.</p>
+</div>
+<!-- Stage 2 -->
+<div class="rounded-xl border border-outline-variant/80 bg-surface-container-low/60 p-space-md flex flex-col justify-between gap-space-sm opacity-80">
+<div class="flex items-start justify-between gap-space-sm">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant" data-icon="account_tree">account_tree</span>
+<span class="text-headline-sm font-headline-sm text-on-surface">Stage 2: Linear Pipelines</span>
+</div>
+<span class="px-space-sm py-space-xs rounded-lg border border-outline-variant bg-surface-container-lowest text-caption font-caption text-on-surface-variant whitespace-nowrap">Planned — Not Active</span>
+</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Approved Steps &amp; Contracts — Deterministic transformation stages gated by explicit schema contracts.</p>
+</div>
+<!-- Stage 3 -->
+<div class="rounded-xl border border-outline-variant/80 bg-surface-container-low/60 p-space-md flex flex-col justify-between gap-space-sm opacity-80">
+<div class="flex items-start justify-between gap-space-sm">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant" data-icon="play_circle">play_circle</span>
+<span class="text-headline-sm font-headline-sm text-on-surface">Stage 3: Executions</span>
+</div>
+<span class="px-space-sm py-space-xs rounded-lg border border-outline-variant bg-surface-container-lowest text-caption font-caption text-on-surface-variant whitespace-nowrap">Planned — Not Active</span>
+</div>
+<p class="text-body-sm font-body-sm text-on-surface-variant">Quarantine, Recovery &amp; Crash-Safe Output Preservation — Atomic commits with isolated failure recovery.</p>
+</div>
+</div>
+</section>
+</main>
+</div>
+</div>
+<script>
+    const techToggle = document.getElementById('tech-info-toggle');
+    const techPanel = document.getElementById('tech-info-panel');
+    const techIcon = document.getElementById('tech-info-icon');
+
+    if (techToggle && techPanel && techIcon) {
+      techToggle.addEventListener('click', () => {
+        const isExpanded = techToggle.getAttribute('aria-expanded') === 'true';
+        techToggle.setAttribute('aria-expanded', String(!isExpanded));
+        techPanel.classList.toggle('hidden');
+        techIcon.textContent = isExpanded ? 'chevron_right' : 'expand_more';
+      });
+    }
+
+    const themeBtn = document.getElementById('theme-toggle-btn');
+    const themeLabel = document.getElementById('theme-mode-label');
+    if (themeBtn && themeLabel) {
+      themeBtn.addEventListener('click', () => {
+        const isDark = document.documentElement.classList.toggle('dark');
+        themeLabel.textContent = isDark ? 'Dark' : 'Light';
+      });
+    }
+  </script>
+</body></html>

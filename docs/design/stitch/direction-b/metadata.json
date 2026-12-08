@@ -1,0 +1,168 @@
+{
+  "projectId": "16853736077128776545",
+  "screenName": "projects/16853736077128776545/screens/f8a19be2fe1b46139e79dcd2a57f2a51",
+  "screenId": "f8a19be2fe1b46139e79dcd2a57f2a51",
+  "title": "Lighthouse \u2014 Minimal Data Studio / Overview",
+  "deviceType": "DESKTOP",
+  "declaredDimensions": {
+    "width": "2560",
+    "height": "2048"
+  },
+  "imageMetadata": {
+    "mimeType": "png"
+  },
+  "screenshotResource": "projects/16853736077128776545/files/160f2b7999d54b0597422dc0e53ffe76",
+  "htmlResource": "projects/16853736077128776545/files/5f906ca00ec34c66acaea68b307c1cbf",
+  "designSystemName": "assets/2968e4bdabd843c3a9c87be9e9375475",
+  "designTheme": {
+    "colorMode": "LIGHT",
+    "font": "INTER",
+    "roundness": "ROUND_FOUR",
+    "customColor": "#0369a1",
+    "headlineFont": "INTER",
+    "bodyFont": "INTER",
+    "labelFont": "JETBRAINS_MONO",
+    "namedColors": {
+      "surface_container_lowest": "#ffffff",
+      "on_primary_container": "#cbe4ff",
+      "inverse_surface": "#283141",
+      "on_secondary_container": "#007233",
+      "on_tertiary_container": "#ffde9d",
+      "on_secondary_fixed": "#00210a",
+      "on_surface_variant": "#40474f",
+      "primary_fixed": "#cde5ff",
+      "surface_container": "#e8eeff",
+      "outline_variant": "#c0c7d1",
+      "primary_fixed_dim": "#94ccff",
+      "surface_container_high": "#e0e8fe",
+      "surface": "#f9f9ff",
+      "outline": "#707881",
+      "on_tertiary_fixed": "#261a00",
+      "primary": "#00507d",
+      "tertiary": "#634800",
+      "secondary_fixed_dim": "#79db8d",
+      "surface_dim": "#d1daef",
+      "secondary": "#006d30",
+      "secondary_container": "#92f5a4",
+      "inverse_on_surface": "#ecf0ff",
+      "on_secondary_fixed_variant": "#005323",
+      "on_tertiary": "#ffffff",
+      "inverse_primary": "#94ccff",
+      "surface_container_low": "#f0f3ff",
+      "on_surface": "#131c2b",
+      "error_container": "#ffdad6",
+      "on_secondary": "#ffffff",
+      "on_primary_fixed": "#001d32",
+      "primary_container": "#0369a1",
+      "tertiary_container": "#805f00",
+      "tertiary_fixed": "#ffdf9f",
+      "on_tertiary_fixed_variant": "#5c4300",
+      "tertiary_fixed_dim": "#f9bd22",
+      "background": "#f9f9ff",
+      "error": "#ba1a1a",
+      "on_background": "#131c2b",
+      "surface_bright": "#f9f9ff",
+      "on_error": "#ffffff",
+      "surface_variant": "#dae2f8",
+      "on_primary": "#ffffff",
+      "on_error_container": "#93000a",
+      "on_primary_fixed_variant": "#004b74",
+      "surface_tint": "#006399",
+      "secondary_fixed": "#95f8a7",
+      "surface_container_highest": "#dae2f8"
+    },
+    "designMd": "---\nname: Beacon Studio\ncolors:\n  surface: '#f9f9ff'\n  surface-dim: '#d1daef'\n  surface-bright: '#f9f9ff'\n  surface-container-lowest: '#ffffff'\n  surface-container-low: '#f0f3ff'\n  surface-container: '#e8eeff'\n  surface-container-high: '#e0e8fe'\n  surface-container-highest: '#dae2f8'\n  on-surface: '#131c2b'\n  on-surface-variant: '#40474f'\n  inverse-surface: '#283141'\n  inverse-on-surface: '#ecf0ff'\n  outline: '#707881'\n  outline-variant: '#c0c7d1'\n  surface-tint: '#006399'\n  primary: '#00507d'\n  on-primary: '#ffffff'\n  primary-container: '#0369a1'\n  on-primary-container: '#cbe4ff'\n  inverse-primary: '#94ccff'\n  secondary: '#006d30'\n  on-secondary: '#ffffff'\n  secondary-container: '#92f5a4'\n  on-secondary-container: '#007233'\n  tertiary: '#634800'\n  on-tertiary: '#ffffff'\n  tertiary-container: '#805f00'\n  on-tertiary-container: '#ffde9d'\n  error: '#ba1a1a'\n  on-error: '#ffffff'\n  error-container: '#ffdad6'\n  on-error-container: '#93000a'\n  primary-fixed: '#cde5ff'\n  primary-fixed-dim: '#94ccff'\n  on-primary-fixed: '#001d32'\n  on-primary-fixed-variant: '#004b74'\n  secondary-fixed: '#95f8a7'\n  secondary-fixed-dim: '#79db8d'\n  on-secondary-fixed: '#00210a'\n  on-secondary-fixed-variant: '#005323'\n  tertiary-fixed: '#ffdf9f'\n  tertiary-fixed-dim: '#f9bd22'\n  on-tertiary-fixed: '#261a00'\n  on-tertiary-fixed-variant: '#5c4300'\n  background: '#f9f9ff'\n  on-background: '#131c2b'\n  surface-variant: '#dae2f8'\ntypography:\n  headline-lg:\n    fontFamily: Inter\n    fontSize: 20px\n    fontWeight: '600'\n    lineHeight: 28px\n    letterSpacing: -0.01em\n  headline-md:\n    fontFamily: Inter\n    fontSize: 16px\n    fontWeight: '600'\n    lineHeight: 24px\n    letterSpacing: -0.01em\n  headline-sm:\n    fontFamily: Inter\n    fontSize: 14px\n    fontWeight: '600'\n    lineHeight: 20px\n    letterSpacing: 0em\n  body-lg:\n    fontFamily: Inter\n    fontSize: 15px\n    fontWeight: '400'\n    lineHeight: 22px\n    letterSpacing: 0em\n  body-md:\n    fontFamily: Inter\n    fontSize: 14px\n    fontWeight: '400'\n    lineHeight: 20px\n    letterSpacing: 0em\n  body-sm:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '400'\n    lineHeight: 18px\n    letterSpacing: 0em\n  label-lg:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '500'\n    lineHeight: 18px\n    letterSpacing: 0em\n  label-md:\n    fontFamily: Inter\n    fontSize: 12px\n    fontWeight: '500'\n    lineHeight: 16px\n    letterSpacing: 0.01em\n  label-mono:\n    fontFamily: JetBrains Mono\n    fontSize: 12px\n    fontWeight: '500'\n    lineHeight: 16px\n    letterSpacing: 0em\n  caption:\n    fontFamily: Inter\n    fontSize: 11px\n    fontWeight: '400'\n    lineHeight: 16px\n    letterSpacing: 0.01em\nrounded:\n  sm: 0.125rem\n  DEFAULT: 0.25rem\n  md: 0.375rem\n  lg: 0.5rem\n  xl: 0.75rem\n  full: 9999px\nspacing:\n  gutter: 1rem\n  margin: 1.5rem\n  space-xs: 0.25rem\n  space-sm: 0.5rem\n  space-md: 1rem\n  space-lg: 1.5rem\n  space-xl: 2rem\n---\n\n## Brand & Style\n\nThis design system establishes a light-first, minimal data studio aesthetic built for data engineers, analysts, and technical practitioners. It prioritizes immediate scannability, calm precision, and zero-clutter utility\u2014evoking the focused clarity of local SQL workbenches and modern developer-first surfaces.\n\nThe visual language is **Minimalism** paired with **Corporate / Modern** engineering rigor:\n- **Flat, structural clarity:** Content is organized through crisp 1px hairline borders and subtle surface contrast rather than decorative depth or heavy shadows.\n- **Calm, high-contrast legibility:** Deep slate ink on pure white cards and cool cloud-gray canvases keeps long analytical sessions effortless on the eyes.\n- **Restrained semantic accents:** Interactive blue drives primary actions, green communicates verified status checks, and warm amber is reserved exclusively as a small beacon mark inside the Lighthouse logo.\n\n## Colors\n\nThe palette is strictly light-first, anchored by cool neutral surfaces and high-contrast ink:\n\n- **Canvas & Surfaces:** Use Cloud `#F8FAFC` for the primary application background and pure White `#FFFFFF` for elevated cards, panels, and input fields. Separate adjacent surfaces with subtle 1px `#E2E8F0` hairline borders.\n- **Ink & Hierarchy:** Use `#0B1423` for primary headings, table values, and active labels. Use `#475569` for secondary descriptions, metadata, and inactive navigation items.\n- **Primary Accent (`#0369A1`):** Reserved for primary interactive controls, active focus rings, links, and primary action buttons paired with crisp `#FFFFFF` button text.\n- **Secondary / Status (`#15803D`):** Used strictly for positive status checks, successful query/pipeline states, and connection health indicators.\n- **Tertiary / Brand Mark (`#FBBF24`):** A small warm amber beacon dot/mark used **strictly inside the Lighthouse logo**. Do not use `#FBBF24` for general UI highlights, badges, or alerts.\n\n## Typography\n\nTypography is compact, functional, and tuned for dense data interfaces:\n\n- **Inter** serves as the universal UI typeface across page headers (`20px`), section titles (`16px`), and standard body copy (`14px`). Its clean proportions maintain legibility in dense tables, sidebars, and form controls.\n- **JetBrains Mono** (`label-mono`, `12px`) is used **strictly for version tags** (e.g., `v1.4.2`, engine build numbers). Standard UI labels, buttons, and table headers remain in Inter.\n- Because the largest display size is `20px`, all typography levels scale cleanly across desktop, tablet, and mobile without requiring separate mobile overrides.\n\n## Layout & Spacing\n\nThe layout uses a **fluid 12-column grid** designed to maximize usable workspace for data tables, query editors, and side-by-side panels:\n\n- **Desktop (`>= 1024px`):** 12-column fluid grid with `1rem` (`16px`) gutters and `1.5rem` (`24px`) outer canvas margins.\n- **Tablet (`640px \u2013 1023px`):** Collapses to an 8-column grid with `1rem` gutters and `1rem` margins; secondary sidebars stack or collapse into drawers.\n- **Mobile (`< 640px`):** 4-column grid with `0.75rem` gutters and `1rem` margins; multi-column card rows stack vertically.\n\nMaintain disciplined, compact spacing inside components: use `space-xs` (`4px`) for tight icon-to-label gaps, `space-sm` (`8px`) between related controls, `space-md` (`16px`) for standard card padding, and `space-lg` (`24px`) between major page sections.\n\n## Elevation & Depth\n\nThis design system relies on **low-contrast outlines** and subtle surface contrast rather than drop shadows:\n\n- **Zero heavy shadows:** Do not apply diffused or dark drop shadows to cards, panels, or buttons.\n- **Surface separation:** Distinguish interactive or grouped content by placing pure White (`#FFFFFF`) cards on the Cloud (`#F8FAFC`) page background, framed by crisp 1px `#E2E8F0` hairline borders.\n- **Interactive focus:** Convey focus and active states through 1px\u20132px `#0369A1` border shifts or subtle ring outlines rather than elevation changes.\n\n## Shapes\n\nThe shape language is **softly structured** (`4px\u20138px` subtle radius) to feel modern and approachable without losing engineering precision:\n\n- **Base radius (`4px` / `0.25rem`):** Applied to buttons, inputs, checkboxes, and version tags.\n- **Large radius (`8px` / `0.5rem`):** Applied to cards, modal containers, and primary workspace panels.\n- **Circular:** Reserved strictly for small status dots and the warm amber `#FBBF24` beacon mark inside the Lighthouse logo.\n\n## Components\n\nAll components follow the flat, hairline-bordered aesthetic with `#0B1423` primary ink and `#475569` secondary text:\n\n- **Buttons:**\n  - *Primary:* Solid `#0369A1` fill, `#FFFFFF` text, `4px` radius, `14px` Inter Medium, no shadow.\n  - *Secondary / Ghost:* `#FFFFFF` fill with 1px `#E2E8F0` border, `#0B1423` text, `4px` radius; shifts to `#F8FAFC` on hover.\n- **Version Tags & Chips:**\n  - *Version Tags:* `JetBrains Mono` (`12px`), `#F8FAFC` background, 1px `#E2E8F0` border, `#475569` text, `4px` radius.\n  - *Status Chips:* Inter (`12px`), `#15803D` text and indicator dot for healthy/verified states.\n- **Cards:** Pure `#FFFFFF` background, 1px `#E2E8F0` hairline border, `8px` radius, `16px` (`space-md`) internal padding.\n- **Input Fields:** `#FFFFFF` background, 1px `#E2E8F0` border, `4px` radius, `14px` Inter text (`#0B1423`) with `#475569` placeholders. Focus state uses a 1px `#0369A1` border.\n- **Lists & Data Tables:** Clean horizontal 1px `#E2E8F0` row dividers, `#F8FAFC` subtle row hover, `#475569` column headers, and `#0B1423` cell values.\n- **Checkboxes & Radio Buttons:** `4px` radius for checkboxes, circular for radios; 1px `#E2E8F0` border when unchecked, solid `#0369A1` fill with `#FFFFFF` check/dot when selected.\n- **Lighthouse Logo:** Monochrome `#0B1423` mark paired with a single small `#FBBF24` warm amber beacon dot.",
+    "colorVariant": "FIDELITY",
+    "overridePrimaryColor": "#0369a1",
+    "overrideSecondaryColor": "#15803d",
+    "overrideTertiaryColor": "#fbbf24",
+    "overrideNeutralColor": "#0b1423",
+    "spacingScale": 2,
+    "typography": {
+      "caption": {
+        "fontFamily": "Inter",
+        "fontSize": "11px",
+        "fontWeight": "400",
+        "lineHeight": "16px",
+        "letterSpacing": "0.01em"
+      },
+      "label-lg": {
+        "fontFamily": "Inter",
+        "fontSize": "13px",
+        "fontWeight": "500",
+        "lineHeight": "18px",
+        "letterSpacing": "0em"
+      },
+      "body-md": {
+        "fontFamily": "Inter",
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "20px",
+        "letterSpacing": "0em"
+      },
+      "body-sm": {
+        "fontFamily": "Inter",
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "18px",
+        "letterSpacing": "0em"
+      },
+      "headline-lg": {
+        "fontFamily": "Inter",
+        "fontSize": "20px",
+        "fontWeight": "600",
+        "lineHeight": "28px",
+        "letterSpacing": "-0.01em"
+      },
+      "label-md": {
+        "fontFamily": "Inter",
+        "fontSize": "12px",
+        "fontWeight": "500",
+        "lineHeight": "16px",
+        "letterSpacing": "0.01em"
+      },
+      "body-lg": {
+        "fontFamily": "Inter",
+        "fontSize": "15px",
+        "fontWeight": "400",
+        "lineHeight": "22px",
+        "letterSpacing": "0em"
+      },
+      "label-mono": {
+        "fontFamily": "JetBrains Mono",
+        "fontSize": "12px",
+        "fontWeight": "500",
+        "lineHeight": "16px",
+        "letterSpacing": "0em"
+      },
+      "headline-md": {
+        "fontFamily": "Inter",
+        "fontSize": "16px",
+        "fontWeight": "600",
+        "lineHeight": "24px",
+        "letterSpacing": "-0.01em"
+      },
+      "headline-sm": {
+        "fontFamily": "Inter",
+        "fontSize": "14px",
+        "fontWeight": "600",
+        "lineHeight": "20px",
+        "letterSpacing": "0em"
+      }
+    },
+    "spacing": {
+      "space-lg": "1.5rem",
+      "gutter": "1rem",
+      "space-sm": "0.5rem",
+      "space-xs": "0.25rem",
+      "space-md": "1rem",
+      "margin": "1.5rem",
+      "space-xl": "2rem"
+    },
+    "headlineFontFamily": "Inter",
+    "bodyFontFamily": "Inter",
+    "labelFontFamily": "JetBrains Mono"
+  },
+  "pngBytes": 251585,
+  "htmlBytes": 16301
+}

@@ -1,0 +1,73 @@
+# Python virtual environments and bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build, packaging, and distribution artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+*.whl
+
+# Tooling caches and coverage
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Runtime workspaces and diagnostic logs
+workspace/
+runtime/
+logs/
+*.log
+
+# Local environment files and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Generated datasets and experiment outputs (allow curated fixtures and .gitkeep)
+lighthouse-lab/datasets/*
+!lighthouse-lab/datasets/.gitkeep
+!lighthouse-lab/datasets/fixtures/
+lighthouse-lab/results/*
+!lighthouse-lab/results/.gitkeep
+
+# Local SQLite databases and sidecar files
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*-journal
+
+# Temporary and OS files
+*.tmp
+*.temp
+*.bak
+*.swp
+.DS_Store
+Thumbs.db
+
+# Frontend dependencies, build outputs, and verification artifacts
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+verification/
+*.tsbuildinfo
+playwright-report/
+test-results/

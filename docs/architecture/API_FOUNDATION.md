@@ -1,0 +1,71 @@
+# Lighthouse API Foundation (`Part 1.2`)
+
+> **Scope notice:** Parts 1.2–1.3 and Part 2.1 (HTTP transport, SQLite/Alembic/artifact storage foundation, local mutation security, and secure raw CSV/XLSX source snapshot ingestion) are implemented. Spreadsheet parsing (`Part 2.2`), dataset listing/preview (`Part 2.3`), deletion (`Part 2.4`), profiling/pipeline execution (`Phase 3+`), and upload UI (`Phase 6`) remain **not implemented**.
+
+## 1. Application Factory & Lifespan
+
+- **Factory**: `lighthouse_engine.api.app:create_app(config: AppConfig | None = None, ...)`
+- **Defaults**: Resolves `AppConfig.from_env()` at factory invocation time (never on module import).
+- **Startup**: Explicitly initializes workspace directories (`initialize_workspace()`), safely upgrades/verifies the SQLite database via `initialize_database()`, and configures an isolated per-instance logger (`lighthouse_engine.api.<id>`) emitting `API_STARTED`.
+- **Shutdown**: Disposes the SQLite engine cleanly (`app.state.db_disposed = True`), emits `API_STOPPED`, and closes owned logger handlers without touching global root loggers.
+- **Test isolation**: Supports injecting per-test `AppConfig`, `initialize_workspace_on_startup=False`, and `initialize_database_on_startup=False` for non-ready probes.
+
+## 2. Versioned Endpoints (`/api/v1`)
+
+| Method | Path | Success Status | Purpose |
+|---|---|---|---|
+| `GET` | `/api/v1/health` | `200 OK` | Process liveness (`{"status": "ok", "service": "lighthouse"}`). |
+| `GET` | `/api/v1/health/ready` | `200 OK` / `503` | Non-mutating readiness check verifying `configuration`, `workspace` (including startup integrity & committed snapshot presence), `database`, and `schema` (Alembic head match). |
+| `GET` | `/api/v1/system/info` | `200 OK` | Non-sensitive app metadata (`name`, `version`, `api_version`, `deployment_mode`, `development_stage`). |
+| `GET` | `/api/v1/security/mutation-token` | `200 OK` | Issues the process-scoped local mutation token (`X-Lighthouse-Mutation-Token`) to trusted local browser origins (`Origin` / `Sec-Fetch-Site`) or explicit non-browser CLI callers (`X-Lighthouse-Client: cli`). |
+| `POST` | `/api/v1/datasets/ingest` | `201 Created` / `200 OK` | Bounded streaming raw binary (`application/octet-stream`) CSV/XLSX source snapshot ingestion with envelope validation, SHA-256 verification, atomic SQLite metadata commit, and idempotent replay (`200`). See [SECURE_INGESTION.md](SECURE_INGESTION.md). |
+| `GET` | `/docs`, `/openapi.json` | `200 OK` | Interactive Swagger UI and machine-readable OpenAPI schema. |
+
+*(Note: `/docs` Swagger UI assets depend on external CDN JS/CSS unless bundled later; `/openapi.json` and all `/api/v1/*` endpoints work fully offline.)*
+
+## 3. Structured Error Contract
+
+All error responses use `ErrorResponse` (`X-Request-ID` header always included):
+
+```json
+{
+  "error": {
+    "code": "RESOURCE_NOT_FOUND",
+    "message": "Safe public message.",
+    "request_id": "req_0123456789abcdef"
+  }
+}
+```
+
+- `LighthouseError` maps `INVALID_INPUT` / `INVALID_IDENTIFIER` / `UNSAFE_PATH` / `UNSUPPORTED_OPERATION` / `INVALID_FILENAME` / `EMPTY_UPLOAD` -> `400`, `UNAUTHORIZED_MUTATION` -> `403`, `RESOURCE_NOT_FOUND` -> `404`, `REQUEST_TIMEOUT` -> `408`, `STATE_CONFLICT` / `INGESTION_BUSY` / `IDEMPOTENCY_CONFLICT` -> `409`, `PAYLOAD_TOO_LARGE` -> `413`, `UNSUPPORTED_FORMAT` -> `415`, `DATA_INTEGRITY` / `UNSAFE_ARCHIVE` -> `422`, `INVALID_CONFIGURATION` / `SERVICE_UNAVAILABLE` / `STORAGE_WRITE_FAILED` -> `503`, `INSUFFICIENT_STORAGE` -> `507`, `INTERNAL_ERROR` -> `500`.
+- `RequestValidationError` (`422`, `VALIDATION_ERROR`) returns controlled `error_count` and Pydantic `error_types` only—never echoed keys, nested dictionary paths, or submitted input values.
+- `StarletteHTTPException` preserves framework headers (e.g., `Allow` on `405`).
+- Unexpected exceptions (`500`) log structured safe metadata internally and return a generic message without tracebacks or `internal_detail`.
+
+## 4. Request Correlation & Privacy Diagnostics
+
+- Incoming client `X-Request-ID` headers are ignored; the server always generates a fresh `req_<16-hex>` correlation ID per request so external callers cannot inject unvalidated values into responses or logs.
+- Request middleware measures duration with `time.perf_counter()` and logs only `http_method`, matched `route_template`, `http_status`, `duration_ms`, `stage`, `event_outcome`, and `request_id`. Raw URLs, query strings, bodies, cookies, and headers are never logged.
+
+## 5. Local-First Network Security
+
+- **Binding**: Default server binds strictly to `127.0.0.1:8000` with `--no-access-log`.
+- **Host validation**: `TrustedHostMiddleware` defaults to `("127.0.0.1", "localhost", "[::1]", "::1")`, rejecting unexpected `Host` headers (`400`) to mitigate DNS rebinding.
+- **CORS**: Disabled by default (`cors_allowed_origins=()`). When configured explicitly, wildcards and `allow_credentials=True` are disallowed.
+- **Mutating endpoint defense (`Part 2.1`)**: Implemented in `lighthouse_engine.api.security` for `/api/v1/security/mutation-token` and `POST /api/v1/datasets/ingest`. Enforces exact `AppConfig.trusted_origins` (`("http://127.0.0.1:5173",)` by default) or explicit `X-Lighthouse-Client: cli` policy (no browser `Sec-Fetch-*` signals), required `X-Lighthouse-Request: 1`, process-scoped `X-Lighthouse-Mutation-Token` (`secrets.token_urlsafe(32)`), and strict `Content-Type: application/octet-stream` without compression (`Content-Encoding` empty or `identity`). See [SECURE_INGESTION.md](SECURE_INGESTION.md).
+
+## 6. Commands (`backend/`)
+
+```powershell
+# Synchronize locked dependencies
+uv sync --locked
+
+# Launch local server (loopback only, no unsafe access log)
+uv run --locked uvicorn lighthouse_engine.api.app:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log
+
+# Run automated tests, Ruff, and Mypy
+uv run --locked pytest -q
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy
+```

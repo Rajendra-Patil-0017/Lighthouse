@@ -1,0 +1,136 @@
+@import "tailwindcss";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+
+:root,
+[data-theme="light"] {
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --bg-app: #f8fafc;
+  --bg-sidebar: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f1f5f9;
+  --bg-surface-elevated: #ffffff;
+
+  --text-primary: #0b1423;
+  --text-secondary: #475569;
+  --text-muted: #475569;
+
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --accent-primary: #0369a1;
+  --accent-primary-hover: #075985;
+  --accent-on-primary: #ffffff;
+  --accent-surface: #f0f9ff;
+  --accent-brand-beacon: #fbbf24;
+  --focus-ring: #0369a1;
+
+  --status-success-fg: #15803d;
+  --status-success-bg: #f0fdf4;
+  --status-success-border: #bbf7d0;
+
+  --status-warning-fg: #b45309;
+  --status-warning-bg: #fffbeb;
+  --status-warning-border: #fde68a;
+
+  --status-error-fg: #b91c1c;
+  --status-error-bg: #fef2f2;
+  --status-error-border: #fecaca;
+
+  --status-info-fg: #0369a1;
+  --status-info-bg: #f0f9ff;
+  --status-info-border: #bae6fd;
+
+  --bg-hover: #f1f5f9;
+  --state-selected: #f0f9ff;
+  --state-disabled-fg: #475569;
+}
+
+[data-theme="dark"] {
+  --bg-app: #0b1423;
+  --bg-sidebar: #0a1322;
+  --bg-surface: #131c2b;
+  --bg-surface-subtle: #17202f;
+  --bg-surface-elevated: #1e293b;
+
+  --text-primary: #e2e8f0;
+  --text-secondary: #94a3b8;
+  --text-muted: #94a3b8;
+
+  --border-subtle: #243247;
+  --border-strong: #334155;
+
+  --accent-primary: #38bdf8;
+  --accent-primary-hover: #7dd3fc;
+  --accent-on-primary: #0b1423;
+  --accent-surface: #112236;
+  --accent-brand-beacon: #fbbf24;
+  --focus-ring: #38bdf8;
+
+  --status-success-fg: #4ade80;
+  --status-success-bg: #0d281d;
+  --status-success-border: #14532d;
+
+  --status-warning-fg: #fbbf24;
+  --status-warning-bg: #281d0a;
+  --status-warning-border: #78350f;
+
+  --status-error-fg: #f87171;
+  --status-error-bg: #2d1419;
+  --status-error-border: #7f1d1d;
+
+  --status-info-fg: #38bdf8;
+  --status-info-bg: #112236;
+  --status-info-border: #1e3a5f;
+
+  --bg-hover: #1e293b;
+  --state-selected: #16253a;
+  --state-disabled-fg: #94a3b8;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.lh-transition {
+  transition-property: color, background-color, border-color, width, opacity;
+  transition-duration: 120ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-transition,
+  .animate-pulse {
+    transition-duration: 0.01ms !important;
+    animation: none !important;
+  }
+}

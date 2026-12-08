@@ -1,0 +1,298 @@
+"""Explicit local-first application configuration, ingestion policy, and workspace ownership."""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from lighthouse_engine.errors import InvalidConfigurationError
+
+DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "[::1]", "::1")
+DEFAULT_TRUSTED_ORIGINS: tuple[str, ...] = ("http://127.0.0.1:5173",)
+CORS_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-:[\]]+$")
+
+OWNED_SUBDIRECTORIES: tuple[str, ...] = (
+    "metadata",
+    "snapshots",
+    "outputs",
+    "quarantine",
+    "staging",
+    "orphan_artifacts",
+    "cache",
+    "logs",
+)
+
+ALLOWED_ENVIRONMENTS: frozenset[str] = frozenset({"local", "test"})
+
+
+def validate_exact_origin(origin: str, *, field_name: str = "origin") -> str:
+    """Validate an explicit scheme://host[:port] origin without wildcards, null, or paths."""
+    if not isinstance(origin, str) or not origin or "*" in origin:
+        raise InvalidConfigurationError(
+            f"Invalid {field_name} configuration.",
+            context={"field": field_name},
+        )
+    if any(ch.isspace() for ch in origin) or not CORS_ORIGIN_RE.fullmatch(origin):
+        raise InvalidConfigurationError(
+            f"Invalid {field_name} format.",
+            context={"field": field_name},
+        )
+    parsed = urlsplit(origin)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise InvalidConfigurationError(
+            f"Invalid {field_name} components.",
+            context={"field": field_name},
+        )
+    return origin
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionPolicy:
+    """Validated bounded operational policy for secure Part 2.1 source file acceptance."""
+
+    allowed_extensions: tuple[str, ...] = ("csv", "xlsx")
+    max_source_bytes: int = 26_214_400
+    stream_chunk_bytes: int = 262_144
+    max_concurrent_ingestions: int = 1
+    max_upload_seconds: float = 120.0
+    idle_chunk_seconds: float = 15.0
+    max_metadata_header_bytes: int = 2_048
+    max_filename_utf8_bytes: int = 255
+    min_free_disk_headroom_bytes: int = 536_870_912
+    max_xlsx_entries: int = 2_048
+    max_xlsx_uncompressed_bytes: int = 209_715_200
+    max_xlsx_member_uncompressed_bytes: int = 104_857_600
+    max_xlsx_central_directory_bytes: int = 1_048_576
+    max_xlsx_compression_ratio: float = 250.0
+    min_ratio_check_bytes: int = 1_048_576
+    max_xlsx_validation_seconds: float = 15.0
+    max_xlsx_xml_bytes: int = 2_097_152
+
+    def __post_init__(self) -> None:
+        if not self.allowed_extensions:
+            raise InvalidConfigurationError("allowed_extensions must not be empty.")
+        normalized: list[str] = []
+        for ext in self.allowed_extensions:
+            cleaned = ext.lstrip(".").lower()
+            if cleaned not in {"csv", "xlsx"}:
+                raise InvalidConfigurationError(
+                    "Unsupported extension in ingestion policy.",
+                    context={"field": "allowed_extensions"},
+                )
+            if cleaned not in normalized:
+                normalized.append(cleaned)
+        object.__setattr__(self, "allowed_extensions", tuple(normalized))
+
+        positive_ints = (
+            ("max_source_bytes", self.max_source_bytes, 1),
+            ("stream_chunk_bytes", self.stream_chunk_bytes, 1),
+            ("max_concurrent_ingestions", self.max_concurrent_ingestions, 1),
+            ("max_metadata_header_bytes", self.max_metadata_header_bytes, 64),
+            ("max_filename_utf8_bytes", self.max_filename_utf8_bytes, 1),
+            ("min_free_disk_headroom_bytes", self.min_free_disk_headroom_bytes, 0),
+            ("max_xlsx_entries", self.max_xlsx_entries, 1),
+            ("max_xlsx_uncompressed_bytes", self.max_xlsx_uncompressed_bytes, 1),
+            ("max_xlsx_member_uncompressed_bytes", self.max_xlsx_member_uncompressed_bytes, 1),
+            ("max_xlsx_central_directory_bytes", self.max_xlsx_central_directory_bytes, 64),
+            ("min_ratio_check_bytes", self.min_ratio_check_bytes, 1),
+            ("max_xlsx_xml_bytes", self.max_xlsx_xml_bytes, 128),
+        )
+        for name, val, min_val in positive_ints:
+            if isinstance(val, bool) or not isinstance(val, int) or val < min_val:
+                raise InvalidConfigurationError(
+                    f"IngestionPolicy.{name} must be >= {min_val}.",
+                    context={"field": name},
+                )
+        if self.max_xlsx_member_uncompressed_bytes > self.max_xlsx_uncompressed_bytes:
+            raise InvalidConfigurationError(
+                "max_xlsx_member_uncompressed_bytes cannot exceed max_xlsx_uncompressed_bytes."
+            )
+        if self.max_filename_utf8_bytes > 255:
+            raise InvalidConfigurationError("max_filename_utf8_bytes cannot exceed 255.")
+        if self.max_concurrent_ingestions != 1:
+            raise InvalidConfigurationError(
+                "max_concurrent_ingestions must remain 1 in local foundation mode."
+            )
+
+        for name, fval in (
+            ("max_upload_seconds", self.max_upload_seconds),
+            ("idle_chunk_seconds", self.idle_chunk_seconds),
+            ("max_xlsx_compression_ratio", self.max_xlsx_compression_ratio),
+            ("max_xlsx_validation_seconds", self.max_xlsx_validation_seconds),
+        ):
+            if isinstance(fval, bool) or float(fval) <= 0.0:
+                raise InvalidConfigurationError(
+                    f"IngestionPolicy.{name} must be positive.",
+                    context={"field": name},
+                )
+
+
+def default_workspace_root(
+    *,
+    system_name: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the platform-appropriate default user-data workspace path without creating it."""
+    env_map = env if env is not None else os.environ
+    sys_name = system_name or platform.system()
+    user_home = home or Path.home()
+
+    if sys_name == "Windows":
+        local_app_data = env_map.get("LOCALAPPDATA")
+        base = Path(local_app_data) if local_app_data else (user_home / "AppData" / "Local")
+        return base / "Lighthouse"
+    if sys_name == "Darwin":
+        return user_home / "Library" / "Application Support" / "Lighthouse"
+
+    xdg_data_home = env_map.get("XDG_DATA_HOME")
+    base = Path(xdg_data_home) if xdg_data_home else (user_home / ".local" / "share")
+    return base / "lighthouse"
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceLayout:
+    """Explicit application-owned subdirectories inside an isolated runtime workspace."""
+
+    root: Path
+    metadata_dir: Path
+    snapshots_dir: Path
+    outputs_dir: Path
+    quarantine_dir: Path
+    staging_dir: Path
+    orphan_artifacts_dir: Path
+    cache_dir: Path
+    logs_dir: Path
+
+    @classmethod
+    def from_root(cls, root: Path) -> WorkspaceLayout:
+        """Build directory layout paths from a validated workspace root."""
+        return cls(
+            root=root,
+            metadata_dir=root / "metadata",
+            snapshots_dir=root / "snapshots",
+            outputs_dir=root / "outputs",
+            quarantine_dir=root / "quarantine",
+            staging_dir=root / "staging",
+            orphan_artifacts_dir=root / "orphan_artifacts",
+            cache_dir=root / "cache",
+            logs_dir=root / "logs",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AppConfig:
+    """Explicit runtime configuration without import-time filesystem side effects."""
+
+    workspace_root: Path
+    environment: str = "local"
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+    allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS
+    cors_allowed_origins: tuple[str, ...] = ()
+    trusted_origins: tuple[str, ...] = DEFAULT_TRUSTED_ORIGINS
+    ingestion_policy: IngestionPolicy = field(default_factory=IngestionPolicy)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workspace_root, Path):
+            raise InvalidConfigurationError("workspace_root must be a pathlib.Path.")
+        if not self.workspace_root.is_absolute():
+            raise InvalidConfigurationError("workspace_root must be an absolute path.")
+        if self.workspace_root.is_symlink() or self.workspace_root.is_junction():
+            raise InvalidConfigurationError(
+                "workspace_root must not be a symbolic link or junction."
+            )
+        resolved = self.workspace_root.resolve()
+        if resolved.parent == resolved:
+            raise InvalidConfigurationError("workspace_root cannot be a filesystem root.")
+        object.__setattr__(self, "workspace_root", resolved)
+
+        if self.environment not in ALLOWED_ENVIRONMENTS:
+            raise InvalidConfigurationError(
+                "Unsupported environment setting.",
+                context={"environment": self.environment},
+            )
+        if not self.api_host or not self.api_host.strip():
+            raise InvalidConfigurationError("api_host must be non-empty.")
+        if isinstance(self.api_port, bool) or not (1 <= self.api_port <= 65535):
+            raise InvalidConfigurationError("api_port must be between 1 and 65535.")
+        if not self.allowed_hosts or any("*" in h or not h.strip() for h in self.allowed_hosts):
+            raise InvalidConfigurationError(
+                "allowed_hosts must contain explicit non-wildcard hosts."
+            )
+        for origin in self.cors_allowed_origins:
+            validate_exact_origin(origin, field_name="cors_allowed_origins")
+        for origin in self.trusted_origins:
+            validate_exact_origin(origin, field_name="trusted_origins")
+
+    @property
+    def layout(self) -> WorkspaceLayout:
+        """Return explicit workspace directory paths."""
+        return WorkspaceLayout.from_root(self.workspace_root)
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        workspace_override: Path | str | None = None,
+        environment: str = "local",
+        allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS,
+        cors_allowed_origins: tuple[str, ...] = (),
+        trusted_origins: tuple[str, ...] = DEFAULT_TRUSTED_ORIGINS,
+        ingestion_policy: IngestionPolicy | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> AppConfig:
+        """Construct configuration from explicit override, LIGHTHOUSE_WORKSPACE, or OS default."""
+        env_map = env if env is not None else os.environ
+        if workspace_override is not None:
+            raw = os.fspath(workspace_override)
+            if not str(raw).strip():
+                raise InvalidConfigurationError("workspace_override must not be blank.")
+            root = Path(raw)
+        elif env_map.get("LIGHTHOUSE_WORKSPACE"):
+            env_ws = env_map["LIGHTHOUSE_WORKSPACE"]
+            if not env_ws.strip():
+                raise InvalidConfigurationError("LIGHTHOUSE_WORKSPACE must not be blank.")
+            root = Path(env_ws)
+        else:
+            root = default_workspace_root(env=env_map)
+
+        return cls(
+            workspace_root=root,
+            environment=environment,
+            allowed_hosts=allowed_hosts,
+            cors_allowed_origins=cors_allowed_origins,
+            trusted_origins=trusted_origins,
+            ingestion_policy=ingestion_policy or IngestionPolicy(),
+        )
+
+    def initialize_workspace(self) -> WorkspaceLayout:
+        """Explicitly create owned workspace directories only when invoked by the caller."""
+        layout = self.layout
+        if self.workspace_root.exists() and (
+            self.workspace_root.is_symlink() or self.workspace_root.is_junction()
+        ):
+            raise InvalidConfigurationError("workspace_root cannot be a symlink or junction.")
+        layout.root.mkdir(parents=True, exist_ok=True)
+        for sub in OWNED_SUBDIRECTORIES:
+            subdir = layout.root / sub
+            if subdir.exists() and (subdir.is_symlink() or subdir.is_junction()):
+                raise InvalidConfigurationError(
+                    "Owned workspace subdirectory cannot be a symlink or junction.",
+                    context={"subdirectory": sub},
+                )
+            subdir.mkdir(exist_ok=True)
+        return layout

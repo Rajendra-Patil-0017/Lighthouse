@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Lighthouse — Application State Reference (States B–G)</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-secondary-fixed-variant": "#005323",
+            "error": "#ba1a1a",
+            "secondary-fixed": "#95f8a7",
+            "on-primary-container": "#cbe4ff",
+            "primary-container": "#0369a1",
+            "secondary-container": "#92f5a4",
+            "on-background": "#131c2b",
+            "on-primary-fixed": "#001d32",
+            "outline-variant": "#c0c7d1",
+            "tertiary-fixed-dim": "#f9bd22",
+            "error-container": "#ffdad6",
+            "surface-variant": "#dae2f8",
+            "on-primary": "#ffffff",
+            "on-error-container": "#93000a",
+            "surface": "#f9f9ff",
+            "on-error": "#ffffff",
+            "surface-container-highest": "#dae2f8",
+            "surface-container-high": "#e0e8fe",
+            "on-secondary-fixed": "#00210a",
+            "primary-fixed": "#cde5ff",
+            "tertiary": "#634800",
+            "tertiary-fixed": "#ffdf9f",
+            "primary": "#00507d",
+            "surface-tint": "#006399",
+            "secondary": "#006d30",
+            "on-tertiary-fixed": "#261a00",
+            "surface-bright": "#f9f9ff",
+            "surface-container-low": "#f0f3ff",
+            "on-tertiary": "#ffffff",
+            "inverse-surface": "#283141",
+            "on-surface-variant": "#40474f",
+            "tertiary-container": "#805f00",
+            "surface-container-lowest": "#ffffff",
+            "inverse-on-surface": "#ecf0ff",
+            "on-primary-fixed-variant": "#004b74",
+            "surface-container": "#e8eeff",
+            "surface-dim": "#d1daef",
+            "on-tertiary-container": "#ffde9d",
+            "inverse-primary": "#94ccff",
+            "background": "#f9f9ff",
+            "on-surface": "#131c2b",
+            "on-secondary": "#ffffff",
+            "on-secondary-container": "#007233",
+            "on-tertiary-fixed-variant": "#5c4300",
+            "primary-fixed-dim": "#94ccff",
+            "secondary-fixed-dim": "#79db8d",
+            "outline": "#707881"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "gutter": "1rem",
+            "space-lg": "1.5rem",
+            "space-md": "1rem",
+            "space-xs": "0.25rem",
+            "margin": "1.5rem",
+            "space-xl": "2rem",
+            "space-sm": "0.5rem"
+          },
+          "fontFamily": {
+            "body-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "headline-md": ["Inter"],
+            "headline-sm": ["Inter"],
+            "label-md": ["Inter"],
+            "label-mono": ["JetBrains Mono"],
+            "label-lg": ["Inter"],
+            "body-lg": ["Inter"],
+            "body-sm": ["Inter"],
+            "caption": ["Inter"]
+          },
+          "fontSize": {
+            "body-md": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "headline-lg": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "headline-md": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "headline-sm": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "600" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "label-mono": ["12px", { "lineHeight": "16px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "body-lg": ["15px", { "lineHeight": "22px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "caption": ["11px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "400" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 18px;
+      line-height: 1;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body-md text-body-md antialiased">
+<div class="min-h-screen flex">
+<aside class="fixed left-0 top-0 bottom-0 w-56 bg-surface-container-low dark:bg-surface-container-low border-r border-outline-variant dark:border-outline-variant flex flex-col justify-between h-full py-space-md px-space-sm z-30">
+<div class="flex flex-col gap-space-lg">
+<div class="flex items-center gap-space-sm px-space-sm py-space-xs">
+<div class="relative flex items-center justify-center w-8 h-8 rounded-lg bg-surface-container-lowest border border-outline-variant">
+<svg aria-label="Lighthouse geometric beacon logo" fill="none" height="18" viewbox="0 0 24 24" width="18">
+<path d="M9 21H15L14 9H10L9 21Z" stroke="#0B1423" stroke-linejoin="round" stroke-width="1.75"></path>
+<path d="M8 9H16" stroke="#0B1423" stroke-linecap="round" stroke-width="1.75"></path>
+<path d="M10 9L11 5H13L14 9" stroke="#0B1423" stroke-linejoin="round" stroke-width="1.75"></path>
+<circle cx="12" cy="3.2" fill="#FBBF24" r="1.6"></circle>
+</svg>
+</div>
+<div class="flex flex-col">
+<span class="font-headline-sm text-headline-sm text-on-surface dark:text-on-surface">Lighthouse</span>
+<span class="font-caption text-caption text-on-surface-variant">Local-First Reliability</span>
+</div>
+</div>
+<nav aria-label="Primary" class="flex flex-col gap-space-xs">
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-primary dark:text-primary border-l-2 border-primary dark:border-primary font-label-md text-label-md bg-surface-container transition-colors duration-150" data-icon="dashboard" href="#overview">
+<span class="material-symbols-outlined">dashboard</span>
+<span>Overview</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-on-surface-variant dark:text-on-surface-variant font-label-md text-label-md hover:bg-surface-container dark:hover:bg-surface-container hover:text-on-surface dark:hover:text-on-surface transition-colors duration-150" data-icon="table_chart" href="#datasets">
+<span class="material-symbols-outlined">table_chart</span>
+<span>Datasets</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-on-surface-variant dark:text-on-surface-variant font-label-md text-label-md hover:bg-surface-container dark:hover:bg-surface-container hover:text-on-surface dark:hover:text-on-surface transition-colors duration-150" data-icon="account_tree" href="#pipelines">
+<span class="material-symbols-outlined">account_tree</span>
+<span>Pipelines</span>
+</a>
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-on-surface-variant dark:text-on-surface-variant font-label-md text-label-md hover:bg-surface-container dark:hover:bg-surface-container hover:text-on-surface dark:hover:text-on-surface transition-colors duration-150" data-icon="play_circle" href="#executions">
+<span class="material-symbols-outlined">play_circle</span>
+<span>Executions</span>
+</a>
+</nav>
+</div>
+<div class="flex flex-col gap-space-xs pt-space-md border-t border-outline-variant">
+<a class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-on-surface-variant dark:text-on-surface-variant font-label-md text-label-md hover:bg-surface-container dark:hover:bg-surface-container hover:text-on-surface dark:hover:text-on-surface transition-colors duration-150" data-icon="settings" href="#settings">
+<span class="material-symbols-outlined">settings</span>
+<span>System &amp; Settings</span>
+</a>
+<button class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg text-left text-on-surface-variant dark:text-on-surface-variant font-label-md text-label-md hover:bg-surface-container dark:hover:bg-surface-container hover:text-on-surface dark:hover:text-on-surface transition-colors duration-150" data-icon="contrast" type="button">
+<span class="material-symbols-outlined">contrast</span>
+<span>Light/Dark Theme</span>
+</button>
+</div>
+</aside>
+<div class="flex-1 pl-56 flex flex-col min-w-0">
+<header class="sticky top-0 z-20 bg-surface dark:bg-surface border-b border-outline-variant dark:border-outline-variant flex justify-between items-center w-full px-space-lg h-11">
+<div class="flex items-center gap-space-sm">
+<span class="font-headline-md text-headline-md text-on-surface dark:text-on-surface">Overview</span>
+</div>
+<div class="flex items-center gap-space-sm">
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-surface-container-lowest border border-outline-variant font-label-mono text-label-mono text-on-surface-variant">
+            Local Deployment
+          </span>
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-secondary-container/40 border border-secondary/30 font-label-mono text-label-mono text-secondary">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+            API Connected (v1)
+          </span>
+</div>
+</header>
+<main class="flex-1 p-space-lg max-w-[1440px] w-full mx-auto">
+<div class="mb-space-lg pb-space-md border-b border-outline-variant flex flex-col gap-space-xs">
+<h1 class="font-headline-lg text-headline-lg text-on-surface">Modern Engineering Studio — Application State Reference (States B–G)</h1>
+<p class="font-body-md text-body-md text-on-surface-variant">All non-ready, error, stale, and planned states share the same Overview shell to preserve spatial orientation, calm scannability, and zero-clutter diagnostics.</p>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-space-md">
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-md">
+<div class="flex items-center justify-between border-b border-outline-variant pb-space-sm">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">State B · Initial Loading</h2>
+<span class="font-label-mono text-label-mono px-space-sm py-space-xs rounded-lg bg-surface-container-low border border-outline-variant text-on-surface-variant">Hydrating</span>
+</div>
+<div class="flex items-center justify-between px-space-sm py-space-xs rounded-lg bg-surface-container-low border border-outline-variant">
+<span class="font-label-md text-label-md text-on-surface-variant">Overview Shell</span>
+<div class="h-4 w-24 rounded-lg bg-surface-variant animate-pulse"></div>
+</div>
+<div class="flex flex-col gap-space-sm">
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<div class="h-3.5 w-28 rounded-lg bg-surface-variant animate-pulse"></div>
+<div class="h-3.5 w-16 rounded-lg bg-surface-variant animate-pulse"></div>
+</div>
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<div class="h-3.5 w-32 rounded-lg bg-surface-variant animate-pulse"></div>
+<div class="h-3.5 w-20 rounded-lg bg-surface-variant animate-pulse"></div>
+</div>
+<div class="flex items-center justify-between py-space-xs">
+<div class="h-3.5 w-24 rounded-lg bg-surface-variant animate-pulse"></div>
+<div class="h-3.5 w-16 rounded-lg bg-surface-variant animate-pulse"></div>
+</div>
+</div>
+</div>
+<div class="pt-space-sm border-t border-outline-variant flex items-center gap-space-xs text-on-surface-variant">
+<span class="material-symbols-outlined animate-spin">progress_activity</span>
+<span class="font-body-sm text-body-sm">Loading foundation status...</span>
+</div>
+</section>
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-md">
+<div class="flex items-center justify-between border-b border-outline-variant pb-space-sm">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">State C · Connected, Not Ready (HTTP 503)</h2>
+<span class="inline-flex items-center gap-space-xs px-space-sm py-space-xs rounded-lg bg-secondary-container/40 border border-secondary/30 font-label-mono text-label-mono text-secondary">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                  API Connected
+                </span>
+</div>
+<div class="flex flex-col gap-space-sm">
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<span class="font-body-sm text-body-sm text-on-surface">Workspace</span>
+<span class="inline-flex items-center gap-space-xs font-label-md text-label-md text-secondary">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                    Available
+                  </span>
+</div>
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<span class="font-body-sm text-body-sm text-on-surface">Database Engine</span>
+<span class="inline-flex items-center gap-space-xs font-label-md text-label-md text-error">
+<span class="w-1.5 h-1.5 rounded-full bg-error"></span>
+                    Unavailable
+                  </span>
+</div>
+<div class="flex items-center justify-between py-space-xs">
+<span class="font-body-sm text-body-sm text-on-surface">Metadata Schema</span>
+<span class="inline-flex items-center gap-space-xs font-label-md text-label-md text-tertiary">
+<span class="w-1.5 h-1.5 rounded-full bg-tertiary-fixed-dim"></span>
+                    Update required
+                  </span>
+</div>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">The API process is reachable, but local dependencies are not ready to serve queries.</p>
+</div>
+<div class="pt-space-sm border-t border-outline-variant flex justify-end">
+<button class="px-space-md py-space-xs rounded-lg bg-primary-container text-on-primary font-label-lg text-label-lg hover:bg-primary transition-colors duration-150" type="button">
+                Retry Check
+              </button>
+</div>
+</section>
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-md">
+<div class="flex items-center justify-between border-b border-outline-variant pb-space-sm">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">State D · Backend Disconnected</h2>
+<span class="font-label-mono text-label-mono px-space-sm py-space-xs rounded-lg bg-error-container text-on-error-container">Offline</span>
+</div>
+<div class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg bg-error-container/60 border border-error/30 text-on-error-container">
+<span class="material-symbols-outlined">cloud_off</span>
+<span class="font-label-lg text-label-lg">Local backend unreachable</span>
+</div>
+<div class="flex flex-col gap-space-sm">
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Workspace</span>
+<span class="font-label-mono text-label-mono text-on-surface-variant">Unavailable (—)</span>
+</div>
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Database Engine</span>
+<span class="font-label-mono text-label-mono text-on-surface-variant">Unavailable (—)</span>
+</div>
+<div class="flex items-center justify-between py-space-xs">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Metadata Schema</span>
+<span class="font-label-mono text-label-mono text-on-surface-variant">Unavailable (—)</span>
+</div>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">
+                Start local server cleanly in terminal (<code class="font-label-mono text-label-mono px-space-xs py-0.5 rounded bg-surface-container-low border border-outline-variant text-on-surface">uvicorn</code>)
+              </p>
+</div>
+<div class="pt-space-sm border-t border-outline-variant flex justify-end">
+<button class="px-space-md py-space-xs rounded-lg bg-primary-container text-on-primary font-label-lg text-label-lg hover:bg-primary transition-colors duration-150" type="button">
+                Retry Connection
+              </button>
+</div>
+</section>
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-md">
+<div class="flex items-center justify-between border-b border-outline-variant pb-space-sm">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">State E · Invalid Backend Response</h2>
+<span class="font-label-mono text-label-mono px-space-sm py-space-xs rounded-lg bg-error-container text-on-error-container">Contract Error</span>
+</div>
+<div class="flex flex-col gap-space-sm p-space-sm rounded-lg bg-error-container/50 border border-error/30">
+<div class="flex items-center gap-space-sm text-on-error-container">
+<span class="material-symbols-outlined">error</span>
+<span class="font-label-lg text-label-lg">Unexpected response from local API</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-error-container">
+                  The server returned a payload that does not match the expected health contract. Verify your local API version and try again.
+                </p>
+</div>
+<div class="flex items-center justify-between px-space-sm py-space-xs rounded-lg bg-surface-container-low border border-outline-variant">
+<span class="font-label-mono text-label-mono text-on-surface-variant">Request Ref: req_8a4c...</span>
+<span class="material-symbols-outlined text-on-surface-variant">content_copy</span>
+</div>
+</div>
+<div class="pt-space-sm border-t border-outline-variant flex justify-end">
+<button class="px-space-md py-space-xs rounded-lg bg-primary-container text-on-primary font-label-lg text-label-lg hover:bg-primary transition-colors duration-150" type="button">
+                Retry
+              </button>
+</div>
+</section>
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-md">
+<div class="flex items-center justify-between border-b border-outline-variant pb-space-sm">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">State F · Stale Information</h2>
+<span class="font-label-mono text-label-mono px-space-sm py-space-xs rounded-lg bg-tertiary-fixed/50 border border-tertiary-fixed-dim text-tertiary">Historical — Not Live</span>
+</div>
+<div class="flex items-center gap-space-sm px-space-sm py-space-sm rounded-lg bg-tertiary-fixed/40 border border-tertiary-fixed-dim text-tertiary">
+<span class="material-symbols-outlined">schedule</span>
+<span class="font-label-md text-label-md">Last checked 2m ago · Stale (refresh failed)</span>
+</div>
+<div class="flex flex-col gap-space-sm opacity-60">
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<span class="font-body-sm text-body-sm text-on-surface">Workspace</span>
+<span class="font-label-md text-label-md text-on-surface-variant">Available (cached)</span>
+</div>
+<div class="flex items-center justify-between py-space-xs border-b border-outline-variant/60">
+<span class="font-body-sm text-body-sm text-on-surface">Database Engine</span>
+<span class="font-label-md text-label-md text-on-surface-variant">Ready (cached)</span>
+</div>
+<div class="flex items-center justify-between py-space-xs">
+<span class="font-body-sm text-body-sm text-on-surface">Metadata Schema</span>
+<span class="font-label-md text-label-md text-on-surface-variant">v1.4.2 (cached)</span>
+</div>
+</div>
+</div>
+<div class="pt-space-sm border-t border-outline-variant flex justify-end">
+<button class="px-space-md py-space-xs rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface font-label-lg text-label-lg hover:bg-surface-container-low transition-colors duration-150" type="button">
+                Retry Now
+              </button>
+</div>
+</section>
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col justify-between gap-space-md">
+<div class="flex flex-col gap-space-md">
+<div class="flex items-center justify-between border-b border-outline-variant pb-space-sm">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">State G · Planned Feature (/datasets)</h2>
+<span class="font-label-mono text-label-mono px-space-sm py-space-xs rounded-lg bg-surface-container-low border border-outline-variant text-on-surface-variant">Phase 2</span>
+</div>
+<div class="flex flex-col items-start gap-space-sm p-space-md rounded-lg bg-surface-container-low border border-outline-variant">
+<div class="flex items-center gap-space-sm text-on-surface">
+<span class="material-symbols-outlined text-primary">inventory_2</span>
+<span class="font-headline-sm text-headline-sm">Datasets &amp; Snapshots · Planned (Phase 2)</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">
+                  Immutable local snapshots and dataset registration are not implemented yet. Core foundation health and pipeline diagnostics remain available in Overview.
+                </p>
+</div>
+</div>
+<div class="pt-space-sm border-t border-outline-variant flex justify-end">
+<button class="px-space-md py-space-xs rounded-lg bg-primary-container text-on-primary font-label-lg text-label-lg hover:bg-primary transition-colors duration-150" type="button">
+                Return to Overview
+              </button>
+</div>
+</section>
+</div>
+</main>
+</div>
+</div>
+</body></html>

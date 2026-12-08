@@ -1,0 +1,170 @@
+{
+  "projectId": "16853736077128776545",
+  "screenName": "projects/16853736077128776545/screens/cbcc8a68a3694930af9cbec642c5b4e3",
+  "screenId": "cbcc8a68a3694930af9cbec642c5b4e3",
+  "title": "Lighthouse \u2014 Engineering Workspace / Overview",
+  "deviceType": "DESKTOP",
+  "declaredDimensions": {
+    "width": "2560",
+    "height": "2048"
+  },
+  "imageMetadata": {
+    "mimeType": "png"
+  },
+  "screenshotResource": "projects/16853736077128776545/files/3d745f2594a04d6783a05a67ddeff518",
+  "htmlResource": "projects/16853736077128776545/files/9f71c46bcde941fe84eec0abb433dab4",
+  "designSystemName": "assets/d4b9d4bd12914a2aaccb73d6b1b8c88f",
+  "designTheme": {
+    "colorMode": "DARK",
+    "font": "INTER",
+    "roundness": "ROUND_FOUR",
+    "customColor": "#38bdf8",
+    "headlineFont": "INTER",
+    "bodyFont": "INTER",
+    "labelFont": "INTER",
+    "namedColors": {
+      "on_surface_variant": "#bdc8d1",
+      "on_secondary_fixed": "#00210c",
+      "on_tertiary_fixed": "#261a00",
+      "outline": "#87929a",
+      "secondary_fixed_dim": "#4de082",
+      "surface_container_low": "#131c2b",
+      "on_secondary": "#003919",
+      "outline_variant": "#3e484f",
+      "error_container": "#93000a",
+      "tertiary": "#ffc42f",
+      "secondary_container": "#00b55d",
+      "on_error_container": "#ffdad6",
+      "surface_container": "#17202f",
+      "surface_tint": "#7bd0ff",
+      "surface_container_highest": "#2c3545",
+      "on_tertiary_fixed_variant": "#5c4300",
+      "on_tertiary_container": "#584000",
+      "error": "#ffb4ab",
+      "on_tertiary": "#402d00",
+      "primary_container": "#38bdf8",
+      "on_primary": "#00354a",
+      "on_background": "#dae2f8",
+      "surface_bright": "#31394a",
+      "on_surface": "#dae2f8",
+      "surface_dim": "#0a1322",
+      "primary": "#8ed5ff",
+      "on_secondary_fixed_variant": "#005227",
+      "surface_variant": "#2c3545",
+      "surface_container_lowest": "#060e1d",
+      "secondary": "#4de082",
+      "on_primary_fixed_variant": "#004c69",
+      "surface_container_high": "#212a3a",
+      "on_error": "#690005",
+      "primary_fixed_dim": "#7bd0ff",
+      "inverse_surface": "#dae2f8",
+      "on_primary_fixed": "#001e2c",
+      "background": "#0a1322",
+      "on_primary_container": "#004965",
+      "inverse_primary": "#00668a",
+      "primary_fixed": "#c4e7ff",
+      "inverse_on_surface": "#283141",
+      "tertiary_container": "#e1a800",
+      "on_secondary_container": "#003e1c",
+      "tertiary_fixed": "#ffdf9f",
+      "secondary_fixed": "#6dfe9c",
+      "tertiary_fixed_dim": "#f9bd22",
+      "surface": "#0a1322"
+    },
+    "designMd": "---\nname: Lighthouse\ncolors:\n  surface: '#0a1322'\n  surface-dim: '#0a1322'\n  surface-bright: '#31394a'\n  surface-container-lowest: '#060e1d'\n  surface-container-low: '#131c2b'\n  surface-container: '#17202f'\n  surface-container-high: '#212a3a'\n  surface-container-highest: '#2c3545'\n  on-surface: '#dae2f8'\n  on-surface-variant: '#bdc8d1'\n  inverse-surface: '#dae2f8'\n  inverse-on-surface: '#283141'\n  outline: '#87929a'\n  outline-variant: '#3e484f'\n  surface-tint: '#7bd0ff'\n  primary: '#8ed5ff'\n  on-primary: '#00354a'\n  primary-container: '#38bdf8'\n  on-primary-container: '#004965'\n  inverse-primary: '#00668a'\n  secondary: '#4de082'\n  on-secondary: '#003919'\n  secondary-container: '#00b55d'\n  on-secondary-container: '#003e1c'\n  tertiary: '#ffc42f'\n  on-tertiary: '#402d00'\n  tertiary-container: '#e1a800'\n  on-tertiary-container: '#584000'\n  error: '#ffb4ab'\n  on-error: '#690005'\n  error-container: '#93000a'\n  on-error-container: '#ffdad6'\n  primary-fixed: '#c4e7ff'\n  primary-fixed-dim: '#7bd0ff'\n  on-primary-fixed: '#001e2c'\n  on-primary-fixed-variant: '#004c69'\n  secondary-fixed: '#6dfe9c'\n  secondary-fixed-dim: '#4de082'\n  on-secondary-fixed: '#00210c'\n  on-secondary-fixed-variant: '#005227'\n  tertiary-fixed: '#ffdf9f'\n  tertiary-fixed-dim: '#f9bd22'\n  on-tertiary-fixed: '#261a00'\n  on-tertiary-fixed-variant: '#5c4300'\n  background: '#0a1322'\n  on-background: '#dae2f8'\n  surface-variant: '#2c3545'\ntypography:\n  headline-lg:\n    fontFamily: Inter\n    fontSize: 24px\n    fontWeight: '600'\n    lineHeight: 32px\n    letterSpacing: -0.02em\n  headline-md:\n    fontFamily: Inter\n    fontSize: 18px\n    fontWeight: '600'\n    lineHeight: 24px\n    letterSpacing: -0.015em\n  headline-sm:\n    fontFamily: Inter\n    fontSize: 15px\n    fontWeight: '600'\n    lineHeight: 20px\n    letterSpacing: -0.01em\n  title-md:\n    fontFamily: Inter\n    fontSize: 14px\n    fontWeight: '500'\n    lineHeight: 20px\n    letterSpacing: -0.005em\n  body-lg:\n    fontFamily: Inter\n    fontSize: 14px\n    fontWeight: '400'\n    lineHeight: 20px\n  body-md:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '400'\n    lineHeight: 18px\n  body-sm:\n    fontFamily: Inter\n    fontSize: 12px\n    fontWeight: '400'\n    lineHeight: 16px\n  label-md:\n    fontFamily: Inter\n    fontSize: 12px\n    fontWeight: '500'\n    lineHeight: 16px\n    letterSpacing: 0.01em\n  label-sm:\n    fontFamily: Inter\n    fontSize: 11px\n    fontWeight: '500'\n    lineHeight: 14px\n    letterSpacing: 0.02em\n  mono-md:\n    fontFamily: JetBrains Mono\n    fontSize: 12px\n    fontWeight: '400'\n    lineHeight: 16px\n  mono-sm:\n    fontFamily: JetBrains Mono\n    fontSize: 11px\n    fontWeight: '400'\n    lineHeight: 14px\nrounded:\n  sm: 0.125rem\n  DEFAULT: 0.25rem\n  md: 0.375rem\n  lg: 0.5rem\n  xl: 0.75rem\n  full: 9999px\nspacing:\n  gutter: 0.75rem\n  margin: 1rem\n  space-xs: 0.25rem\n  space-sm: 0.5rem\n  space-md: 0.75rem\n  space-lg: 1rem\n  space-xl: 1.5rem\n---\n\n## Brand & Style\n\nThis design system supports Lighthouse, an open-source, local-first data engineering and spreadsheet reliability platform. The interface is built for data engineers, analytics engineers, and technical operators who spend extended sessions inspecting schemas, validating pipelines, and auditing spreadsheet transformations.\n\nThe visual language evokes calm focus, mechanical precision, and immediate operational trust. Drawing from dark-first engineering workspaces, the style combines strict minimalism with high-density, flat, hairline-bordered structure. Every surface, control, and data cell is stripped of decorative noise\u2014no drop shadows, no gradients, and no ambient blurs\u2014so that system state, schema diffs, and reliability metrics remain the unmistakable focal point.\n\n## Colors\n\nThe palette is anchored in a dark-first, high-contrast neutral foundation with restrained semantic accents:\n\n- **Canvas Background (`#0B1423`):** Midnight Navy serves as the primary application canvas and deepest background layer.\n- **Surface Panels (`#1E293B`):** Graphite defines elevated workspace panels, sidebars, inspector drawers, and card containers.\n- **Hairline Borders (`#334155`):** Crisp 1px borders separate all panels, table cells, and interactive boundaries.\n- **Primary Text (`#E2E8F0`):** High-legibility cool off-white for primary labels, headings, and cell values.\n- **Muted Text (`#94A3B8`):** Slate gray for secondary metadata, timestamps, column headers, and inactive states.\n- **Interactive Accent (`#38BDF8`):** Subtle ocean blue reserved for active focus rings, primary actions, selected tabs, and interactive links.\n- **Ready State (`#4ADE80`):** Clean green indicating healthy pipeline runs, passed reliability checks, and connected local-first sync states.\n- **Beacon Accent (`#FBBF24`):** Warm amber reserved strictly for the small top-left Lighthouse geometric logo icon. Do not use `#FBBF24` for general UI highlights, warnings, or buttons.\n\nGradients are prohibited across all surfaces, icons, and interactive states.\n\n## Typography\n\nThe type system pairs **Inter** for all UI chrome, navigation, and prose with **JetBrains Mono** reserved strictly for version numbers, schema hashes, and system metadata.\n\n- **Compact Scale:** Sizes are intentionally restrained (capped at 24px for `headline-lg`) to maximize information density across split-pane engineering views without requiring separate mobile headline overrides.\n- **Tabular Numerals:** Apply `font-variant-numeric: tabular-nums` to all `JetBrains Mono` instances (`mono-md`, `mono-sm`) so version strings, row counts, latencies, and timestamps align cleanly in vertical columns.\n\n## Layout & Spacing\n\nThe workspace uses a **fluid grid** engineered for high-density data inspection and multi-pane workflows.\n\n- **Desktop (\u22651024px):** A 12-column fluid grid with `0.75rem` (12px) gutters and `1rem` (16px) outer margins. Sidebars, schema trees, and inspector drawers snap to fixed or resizable panel widths separated by 1px `#334155` hairlines.\n- **Tablet (768px\u20131023px):** Collapses to an 8-column fluid grid, maintaining `0.75rem` gutters and `1rem` margins. Secondary inspector panels stack below or slide over the primary workspace.\n- **Mobile (<768px):** Collapses to a 4-column fluid grid with `0.75rem` margins. Multi-pane views stack vertically with sticky section headers.\n\nUse `space-xs` (4px) and `space-sm` (8px) for tight internal component padding, icon-to-label gaps, and compact table cells. Reserve `space-md` (12px) and `space-lg` (16px) for panel padding and section separation.\n\n## Elevation & Depth\n\nVisual hierarchy is achieved exclusively through **low-contrast tonal separation and 1px hairline borders**. Drop shadows, ambient blurs, and gradients are strictly prohibited.\n\n- **Base Layer (`#0B1423`):** The Midnight Navy canvas sits at the lowest visual plane.\n- **Panel Layer (`#1E293B`):** Graphite surface panels sit above the canvas, bounded on all touching edges by crisp 1px `#334155` borders.\n- **Interactive & Focus States:** Active selections and focused inputs use a 1px `#38BDF8` border or subtle background tint rather than elevation changes.\n\n## Shapes\n\nThe design system uses a **Soft (`1`)** roundedness scale (`0.25rem` / 4px base radius, `0.5rem` / 8px for `rounded-lg`, `0.75rem` / 12px for `rounded-xl`). This provides crisp, restrained corners that feel technical and precise without the harshness of 0px sharp edges or the softness of pill-shaped consumer interfaces.\n\n## Components\n\nAll components adhere to flat, hairline-bordered engineering density with `0.25rem` (4px) base corner radius and zero drop shadows.\n\n- **Top-Left Brand Mark:** The small Lighthouse geometric logo icon in the top-left header is the sole element permitted to use the warm amber `#FBBF24` beacon accent.\n- **Buttons:** Compact height (28px\u201332px) with `space-sm` horizontal padding. Primary buttons use `#38BDF8` fill with `#0B1423` text; secondary buttons use `#1E293B` fill with a 1px `#334155` border and `#E2E8F0` text.\n- **Chips & Status Badges:** Compact inline pills (`rounded-sm`, 20px height) with 1px `#334155` borders. Ready and healthy states pair a `#4ADE80` indicator dot with `#E2E8F0` or `#94A3B8` text. Version and metadata tags use `JetBrains Mono` (`mono-sm`) with `tabular-nums`.\n- **Lists & Data Tables:** High-density rows (32px\u201336px height) separated by 1px `#334155` horizontal hairlines. Column headers use `label-sm` in `#94A3B8`; numeric and version cells use `JetBrains Mono` with `tabular-nums`.\n- **Checkboxes & Radio Buttons:** 16px controls with `#0B1423` background and 1px `#334155` border. Checked states fill with `#38BDF8` and a `#0B1423` checkmark or inner dot.\n- **Input Fields:** `#0B1423` background, 1px `#334155` border, `#E2E8F0` text, and `#94A3B8` placeholder. Focus state transitions the border to 1px `#38BDF8` with no outer glow.\n- **Cards & Workspace Panels:** `#1E293B` surface background, 1px `#334155` border, `space-md` to `space-lg` internal padding, and `0.5rem` (`rounded-lg`) corners for standalone containers.",
+    "colorVariant": "FIDELITY",
+    "overridePrimaryColor": "#38bdf8",
+    "overrideSecondaryColor": "#4ade80",
+    "overrideTertiaryColor": "#fbbf24",
+    "overrideNeutralColor": "#0b1423",
+    "spacingScale": 2,
+    "typography": {
+      "headline-sm": {
+        "fontFamily": "Inter",
+        "fontSize": "15px",
+        "fontWeight": "600",
+        "lineHeight": "20px",
+        "letterSpacing": "-0.01em"
+      },
+      "title-md": {
+        "fontFamily": "Inter",
+        "fontSize": "14px",
+        "fontWeight": "500",
+        "lineHeight": "20px",
+        "letterSpacing": "-0.005em"
+      },
+      "headline-lg": {
+        "fontFamily": "Inter",
+        "fontSize": "24px",
+        "fontWeight": "600",
+        "lineHeight": "32px",
+        "letterSpacing": "-0.02em"
+      },
+      "body-sm": {
+        "fontFamily": "Inter",
+        "fontSize": "12px",
+        "fontWeight": "400",
+        "lineHeight": "16px"
+      },
+      "headline-md": {
+        "fontFamily": "Inter",
+        "fontSize": "18px",
+        "fontWeight": "600",
+        "lineHeight": "24px",
+        "letterSpacing": "-0.015em"
+      },
+      "label-sm": {
+        "fontFamily": "Inter",
+        "fontSize": "11px",
+        "fontWeight": "500",
+        "lineHeight": "14px",
+        "letterSpacing": "0.02em"
+      },
+      "body-md": {
+        "fontFamily": "Inter",
+        "fontSize": "13px",
+        "fontWeight": "400",
+        "lineHeight": "18px"
+      },
+      "body-lg": {
+        "fontFamily": "Inter",
+        "fontSize": "14px",
+        "fontWeight": "400",
+        "lineHeight": "20px"
+      },
+      "label-md": {
+        "fontFamily": "Inter",
+        "fontSize": "12px",
+        "fontWeight": "500",
+        "lineHeight": "16px",
+        "letterSpacing": "0.01em"
+      },
+      "mono-sm": {
+        "fontFamily": "JetBrains Mono",
+        "fontSize": "11px",
+        "fontWeight": "400",
+        "lineHeight": "14px"
+      },
+      "mono-md": {
+        "fontFamily": "JetBrains Mono",
+        "fontSize": "12px",
+        "fontWeight": "400",
+        "lineHeight": "16px"
+      }
+    },
+    "spacing": {
+      "gutter": "0.75rem",
+      "space-md": "0.75rem",
+      "space-lg": "1rem",
+      "space-sm": "0.5rem",
+      "space-xl": "1.5rem",
+      "margin": "1rem",
+      "space-xs": "0.25rem"
+    },
+    "headlineFontFamily": "Inter",
+    "bodyFontFamily": "Inter",
+    "labelFontFamily": "Inter"
+  },
+  "pngBytes": 285060,
+  "htmlBytes": 21177
+}

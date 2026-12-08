@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Lighthouse — Workspace Overview (Mobile)</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "secondary-container": "#92f5a4",
+            "primary-container": "#0369a1",
+            "on-primary-container": "#cbe4ff",
+            "on-tertiary-fixed-variant": "#5c4300",
+            "on-error-container": "#93000a",
+            "error": "#ba1a1a",
+            "on-surface-variant": "#40474f",
+            "inverse-on-surface": "#ecf0ff",
+            "secondary": "#006d30",
+            "on-secondary": "#ffffff",
+            "primary-fixed": "#cde5ff",
+            "primary-fixed-dim": "#94ccff",
+            "surface-container-lowest": "#ffffff",
+            "on-secondary-fixed-variant": "#005323",
+            "error-container": "#ffdad6",
+            "surface-tint": "#006399",
+            "on-surface": "#131c2b",
+            "primary": "#00507d",
+            "surface-container": "#e8eeff",
+            "on-primary-fixed": "#001d32",
+            "outline-variant": "#c0c7d1",
+            "on-secondary-container": "#007233",
+            "on-tertiary": "#ffffff",
+            "surface-variant": "#dae2f8",
+            "on-background": "#131c2b",
+            "surface-container-highest": "#dae2f8",
+            "surface-dim": "#d1daef",
+            "surface-container-high": "#e0e8fe",
+            "tertiary-fixed": "#ffdf9f",
+            "inverse-surface": "#283141",
+            "tertiary": "#634800",
+            "background": "#f9f9ff",
+            "on-secondary-fixed": "#00210a",
+            "secondary-fixed": "#95f8a7",
+            "outline": "#707881",
+            "on-error": "#ffffff",
+            "surface": "#f9f9ff",
+            "on-tertiary-container": "#ffde9d",
+            "tertiary-fixed-dim": "#f9bd22",
+            "on-primary": "#ffffff",
+            "tertiary-container": "#805f00",
+            "on-tertiary-fixed": "#261a00",
+            "on-primary-fixed-variant": "#004b74",
+            "inverse-primary": "#94ccff",
+            "surface-bright": "#f9f9ff",
+            "secondary-fixed-dim": "#79db8d",
+            "surface-container-low": "#f0f3ff"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "space-sm": "0.5rem",
+            "space-md": "1rem",
+            "gutter": "1rem",
+            "space-lg": "1.5rem",
+            "margin": "1.5rem",
+            "space-xl": "2rem",
+            "space-xs": "0.25rem"
+          },
+          "fontFamily": {
+            "body-sm": ["Inter"],
+            "body-lg": ["Inter"],
+            "label-md": ["Inter"],
+            "label-lg": ["Inter"],
+            "body-md": ["Inter"],
+            "headline-sm": ["Inter"],
+            "label-mono": ["JetBrains Mono"],
+            "caption": ["Inter"],
+            "headline-md": ["Inter"],
+            "headline-lg": ["Inter"]
+          },
+          "fontSize": {
+            "body-sm": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "body-lg": ["15px", { "lineHeight": "22px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "body-md": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "headline-sm": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "600" }],
+            "label-mono": ["12px", { "lineHeight": "16px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "caption": ["11px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "400" }],
+            "headline-md": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "headline-lg": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+    }
+    @keyframes spinOnce {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .spin-once {
+      animation: spinOnce 0.5s ease-in-out;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-background text-on-surface font-body-md text-body-md antialiased overflow-x-hidden min-h-screen">
+<!-- Mobile Top Header (48px) -->
+<header class="sticky top-0 z-30 h-12 w-full bg-surface-container-lowest border-b border-outline-variant flex items-center justify-between px-space-xs">
+<!-- Left: Hamburger + Brand -->
+<div class="flex items-center gap-space-xs">
+<button aria-label="Open navigation menu" class="w-11 h-11 flex items-center justify-center rounded-lg text-on-surface hover:bg-surface-container-low transition-colors duration-150" id="menu-toggle-btn" type="button">
+<span class="material-symbols-outlined text-[20px]">menu</span>
+</button>
+<div class="flex items-center gap-space-sm">
+<!-- Compact Geometric Lighthouse SVG Mark -->
+<svg aria-label="Lighthouse geometric beacon logo" fill="none" height="20" viewbox="0 0 24 24" width="20" xmlns="http://www.w3.org/2000/svg">
+<path d="M9 21H15L14 11H10L9 21Z" stroke="#0B1423" stroke-linejoin="round" stroke-width="1.75"></path>
+<path d="M9.5 11H14.5L13.5 7H10.5L9.5 11Z" stroke="#0B1423" stroke-linejoin="round" stroke-width="1.75"></path>
+<path d="M12 3L14.5 7H9.5L12 3Z" stroke="#0B1423" stroke-linejoin="round" stroke-width="1.75"></path>
+<circle cx="12" cy="9" fill="#FBBF24" r="1.5"></circle>
+<path d="M7 21H17" stroke="#0B1423" stroke-linecap="round" stroke-width="1.75"></path>
+</svg>
+<span class="font-headline-sm text-headline-sm text-on-surface tracking-tight">Lighthouse</span>
+</div>
+</div>
+<!-- Right: API Ready Pill + Refresh Button -->
+<div class="flex items-center gap-space-xs">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-secondary-container/40 border border-secondary/20 font-label-md text-label-md text-secondary">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+        API Ready
+      </span>
+<button aria-label="Refresh workspace status" class="w-11 h-11 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface transition-colors duration-150" id="refresh-btn" type="button">
+<span class="material-symbols-outlined text-[20px]" id="refresh-icon">refresh</span>
+</button>
+</div>
+</header>
+<!-- Mobile Slide-Over Navigation Drawer -->
+<div aria-hidden="true" class="fixed inset-0 z-40 bg-on-surface/30 hidden transition-opacity duration-150" id="mobile-drawer-backdrop"></div>
+<aside aria-label="Mobile Navigation" class="fixed top-0 left-0 bottom-0 z-50 w-64 bg-surface-container-low border-r border-outline-variant flex flex-col justify-between py-space-md px-space-sm -translate-x-full transition-transform duration-200 ease-out" id="mobile-drawer">
+<div>
+<!-- Drawer Header -->
+<div class="flex items-center justify-between px-space-sm pb-space-md mb-space-sm border-b border-outline-variant">
+<div>
+<div class="font-headline-sm text-headline-sm text-on-surface">Lighthouse</div>
+<div class="font-caption text-caption text-on-surface-variant">Local-First Reliability</div>
+</div>
+<button aria-label="Close navigation menu" class="w-11 h-11 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors duration-150" id="menu-close-btn" type="button">
+<span class="material-symbols-outlined text-[20px]">close</span>
+</button>
+</div>
+<!-- Primary Navigation Items -->
+<nav class="flex flex-col gap-space-xs">
+<a class="min-h-[44px] px-space-sm flex items-center gap-space-sm rounded-lg text-primary border-l-2 border-primary bg-surface-container/60 font-label-md text-label-md transition-colors duration-150" href="#overview">
+<span class="material-symbols-outlined text-[18px]">dashboard</span>
+<span>Overview</span>
+</a>
+<a class="min-h-[44px] px-space-sm flex items-center gap-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface font-label-md text-label-md transition-colors duration-150" href="#datasets">
+<span class="material-symbols-outlined text-[18px]">table_chart</span>
+<span>Datasets</span>
+</a>
+<a class="min-h-[44px] px-space-sm flex items-center gap-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface font-label-md text-label-md transition-colors duration-150" href="#pipelines">
+<span class="material-symbols-outlined text-[18px]">account_tree</span>
+<span>Pipelines</span>
+</a>
+<a class="min-h-[44px] px-space-sm flex items-center gap-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface font-label-md text-label-md transition-colors duration-150" href="#executions">
+<span class="material-symbols-outlined text-[18px]">play_circle</span>
+<span>Executions</span>
+</a>
+</nav>
+</div>
+<!-- Drawer Footer -->
+<div class="pt-space-sm border-t border-outline-variant flex flex-col gap-space-xs">
+<a class="min-h-[44px] px-space-sm flex items-center gap-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface font-label-md text-label-md transition-colors duration-150" href="#settings">
+<span class="material-symbols-outlined text-[18px]">settings</span>
+<span>System &amp; Settings</span>
+</a>
+<button class="min-h-[44px] px-space-sm flex items-center gap-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface font-label-md text-label-md transition-colors duration-150 text-left w-full" type="button">
+<span class="material-symbols-outlined text-[18px]">contrast</span>
+<span>Light/Dark Theme</span>
+</button>
+</div>
+</aside>
+<!-- Main Single-Column Vertical Scroll Workspace -->
+<main class="w-full max-w-md mx-auto px-4 py-space-md flex flex-col gap-space-md">
+<!-- 1) Workspace Overview Heading + Caption -->
+<section class="flex flex-col gap-space-xs">
+<h1 class="font-headline-lg text-headline-lg text-on-surface">Workspace Overview</h1>
+<p class="font-body-sm text-body-sm text-on-surface-variant">
+        Navigate data with confidence — reusable workflows should never fail silently.
+      </p>
+</section>
+<!-- 2) Subtle Calm Sky Info Notice Banner -->
+<section class="bg-primary-fixed/40 border border-primary-fixed-dim rounded-xl p-space-md flex items-start gap-space-sm">
+<span class="material-symbols-outlined text-[18px] text-primary mt-0.5 shrink-0">info</span>
+<p class="font-body-sm text-body-sm text-on-primary-fixed-variant">
+        Foundation checks verify local API and persistence readiness. Data workflows belong to upcoming phases.
+      </p>
+</section>
+<!-- 3) Stacked "Foundation Readiness" White Card -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col gap-space-sm">
+<div class="flex items-center justify-between gap-space-sm pb-space-xs border-b border-outline-variant">
+<h2 class="font-headline-md text-headline-md text-on-surface">Foundation Readiness</h2>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary-container/40 border border-secondary/20 font-label-md text-label-md text-secondary shrink-0">
+<span class="material-symbols-outlined text-[14px]">check_circle</span>
+          5/5 checks ready
+        </span>
+</div>
+<ul class="flex flex-col divide-y divide-outline-variant">
+<li class="py-2.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-secondary shrink-0"></span>
+<span class="font-body-md text-body-md text-on-surface">Local API</span>
+</div>
+<span class="font-label-md text-label-md text-secondary">Connected</span>
+</li>
+<li class="py-2.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-secondary shrink-0"></span>
+<span class="font-body-md text-body-md text-on-surface">Configuration</span>
+</div>
+<span class="font-label-md text-label-md text-secondary">Valid</span>
+</li>
+<li class="py-2.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-secondary shrink-0"></span>
+<span class="font-body-md text-body-md text-on-surface">Workspace Storage</span>
+</div>
+<span class="font-label-md text-label-md text-secondary">Available</span>
+</li>
+<li class="py-2.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-secondary shrink-0"></span>
+<span class="font-body-md text-body-md text-on-surface">Database Engine</span>
+</div>
+<span class="font-label-md text-label-md text-secondary">Ready</span>
+</li>
+<li class="pt-2.5 pb-0.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-secondary shrink-0"></span>
+<span class="font-body-md text-body-md text-on-surface">Metadata Schema</span>
+</div>
+<span class="font-label-md text-label-md text-secondary">Up to date</span>
+</li>
+</ul>
+</section>
+<!-- 4) Stacked "Application Details" Compact White Card -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col gap-space-sm">
+<h2 class="font-headline-md text-headline-md text-on-surface pb-space-xs border-b border-outline-variant">Application Details</h2>
+<dl class="flex flex-col divide-y divide-outline-variant">
+<div class="py-2 flex items-center justify-between gap-space-sm">
+<dt class="font-body-sm text-body-sm text-on-surface-variant">Version</dt>
+<dd class="font-label-mono text-label-mono text-on-surface bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">0.1.0.dev0</dd>
+</div>
+<div class="py-2 flex items-center justify-between gap-space-sm">
+<dt class="font-body-sm text-body-sm text-on-surface-variant">API Version</dt>
+<dd class="font-label-lg text-label-lg text-on-surface">API v1</dd>
+</div>
+<div class="py-2 flex items-center justify-between gap-space-sm">
+<dt class="font-body-sm text-body-sm text-on-surface-variant">Deployment</dt>
+<dd class="font-label-lg text-label-lg text-on-surface">Local Single-User</dd>
+</div>
+</dl>
+<!-- Collapsed Technical Diagnostics Expandable Row (44px touch target) -->
+<div class="border-t border-outline-variant pt-space-xs">
+<button aria-expanded="false" class="w-full min-h-[44px] flex items-center justify-between text-left px-space-xs rounded-lg hover:bg-surface-container-low transition-colors duration-150" id="diagnostics-toggle" type="button">
+<span class="flex items-center gap-space-xs font-label-lg text-label-lg text-on-surface">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant transition-transform duration-150" id="diagnostics-chevron">chevron_right</span>
+            Technical diagnostics
+          </span>
+</button>
+<div class="hidden px-space-sm pb-space-sm pt-space-xs flex flex-col gap-1.5 font-label-mono text-label-mono text-on-surface-variant bg-surface-container-low rounded-lg border border-outline-variant mt-space-xs" id="diagnostics-panel">
+<div class="flex justify-between">
+<span>Endpoint</span>
+<span class="text-on-surface">127.0.0.1:8080</span>
+</div>
+<div class="flex justify-between">
+<span>Storage</span>
+<span class="text-on-surface">SQLite (WAL)</span>
+</div>
+<div class="flex justify-between">
+<span>Latency</span>
+<span class="text-secondary">1.2 ms</span>
+</div>
+</div>
+</div>
+<!-- Full-width 44px-tall button/link -->
+<a class="w-full h-11 mt-space-xs bg-primary-container text-on-primary hover:bg-primary rounded-lg flex items-center justify-center gap-space-xs font-label-lg text-label-lg transition-colors duration-150" href="#settings">
+<span>Open System &amp; Settings</span>
+<span class="material-symbols-outlined text-[18px]">arrow_forward</span>
+</a>
+</section>
+<!-- 5) Stacked "Planned Capabilities (Not Yet Implemented)" Compact White Card -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md flex flex-col gap-space-sm mb-space-md">
+<h2 class="font-headline-md text-headline-md text-on-surface pb-space-xs border-b border-outline-variant">
+        Planned Capabilities (Not Yet Implemented)
+      </h2>
+<ul class="flex flex-col divide-y divide-outline-variant">
+<li class="py-2.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant">table_chart</span>
+<span class="font-body-md text-body-md text-on-surface">Datasets</span>
+</div>
+<span class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant font-label-md text-label-md text-on-surface-variant">Planned</span>
+</li>
+<li class="py-2.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant">account_tree</span>
+<span class="font-body-md text-body-md text-on-surface">Pipelines</span>
+</div>
+<span class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant font-label-md text-label-md text-on-surface-variant">Planned</span>
+</li>
+<li class="pt-2.5 pb-0.5 flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-[18px] text-on-surface-variant">play_circle</span>
+<span class="font-body-md text-body-md text-on-surface">Executions</span>
+</div>
+<span class="px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant font-label-md text-label-md text-on-surface-variant">Planned</span>
+</li>
+</ul>
+</section>
+</main>
+<script>
+    // Mobile Drawer Toggle
+    const menuToggleBtn = document.getElementById('menu-toggle-btn');
+    const menuCloseBtn = document.getElementById('menu-close-btn');
+    const drawer = document.getElementById('mobile-drawer');
+    const backdrop = document.getElementById('mobile-drawer-backdrop');
+
+    function openDrawer() {
+      drawer.classList.remove('-translate-x-full');
+      backdrop.classList.remove('hidden');
+      document.body.classList.add('overflow-hidden');
+    }
+
+    function closeDrawer() {
+      drawer.classList.add('-translate-x-full');
+      backdrop.classList.add('hidden');
+      document.body.classList.remove('overflow-hidden');
+    }
+
+    menuToggleBtn.addEventListener('click', openDrawer);
+    menuCloseBtn.addEventListener('click', closeDrawer);
+    backdrop.addEventListener('click', closeDrawer);
+
+    // Refresh Button Micro-interaction
+    const refreshBtn = document.getElementById('refresh-btn');
+    const refreshIcon = document.getElementById('refresh-icon');
+    refreshBtn.addEventListener('click', () => {
+      refreshIcon.classList.remove('spin-once');
+      void refreshIcon.offsetWidth;
+      refreshIcon.classList.add('spin-once');
+    });
+
+    // Technical Diagnostics Expandable Row
+    const diagToggle = document.getElementById('diagnostics-toggle');
+    const diagPanel = document.getElementById('diagnostics-panel');
+    const diagChevron = document.getElementById('diagnostics-chevron');
+
+    diagToggle.addEventListener('click', () => {
+      const isExpanded = diagToggle.getAttribute('aria-expanded') === 'true';
+      diagToggle.setAttribute('aria-expanded', String(!isExpanded));
+      diagPanel.classList.toggle('hidden');
+      diagChevron.style.transform = isExpanded ? 'rotate(0deg)' : 'rotate(90deg)';
+    });
+  </script>
+</body></html>

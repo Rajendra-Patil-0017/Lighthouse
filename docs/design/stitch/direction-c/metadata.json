@@ -1,0 +1,20 @@
+{
+  "projectId": "16853736077128776545",
+  "screenName": "projects/16853736077128776545/screens/d3d4598b87604d4f8916e88e02a96bc9",
+  "screenId": "d3d4598b87604d4f8916e88e02a96bc9",
+  "title": "Lighthouse \u2014 Reliability Command Center / Overview",
+  "deviceType": "DESKTOP",
+  "declaredDimensions": {
+    "width": "2560",
+    "height": "2048"
+  },
+  "imageMetadata": {
+    "mimeType": "png"
+  },
+  "screenshotResource": "projects/16853736077128776545/files/b03085bbb13f432da2242b697fc4f216",
+  "htmlResource": "projects/16853736077128776545/files/02a9e35c34c14467bc816ea083d9bdd1",
+  "designSystemName": null,
+  "designTheme": null,
+  "pngBytes": 453260,
+  "htmlBytes": 24478
+}

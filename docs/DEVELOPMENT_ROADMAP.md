@@ -1,0 +1,81 @@
+# Development Roadmap
+
+> **Note:** Production feature-specific UI workflows (`Phase 6`) require contacting at least **10 potential users** and recording outreach results honestly (`0/10` recorded so far). Developer has authorized starting **Part 1.4** frontend foundation research/architecture before finishing outreach, while detailed feature workflows remain provisional hypotheses until outreach completes.
+
+## Phase 0 — Technical Feasibility
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 0.1 | Development environment verification | COMPLETE | Initial audit identified Store Python, uv, RAM, and OneDrive issues. |
+| 0.1.1 | Environment remediation verification | COMPLETE | Verified `uv 0.13.12`, managed Python `3.12.16`, `D:\Lighthouse` relocation, stdlib & temp venv checks (22/22 PASS; RAM & `.npmrc` warnings noted). |
+| 0.2 | Experimental workspace setup | COMPLETE (with warnings) | Root Git repo, `lighthouse-lab`, `uv.lock`, smoke tests, `AGENTS.md`, and `docs/` accepted. |
+| 0.3 | Data ingestion feasibility | COMPLETE (with warnings) | `EXP-02A`–`EXP-02H` accepted with warnings; Part 0.4 XML audit clarified `XlsxWriter` default `<v>0</v>` and opt-in `truncate_ragged_lines`. |
+| 0.4 | Processing and storage benchmarks | COMPLETE (with warnings) | `EXP-03A`–`EXP-03H`, pre-cast decimal guard, Parquet/SQLite checks, and 10–1,000-row adaptive benchmarks accepted; 10k/100k deferred by adaptive RAM policy. |
+| 0.5 | Reliability feasibility | COMPLETE (with warnings) | `EXP-04A`–`EXP-04H`, lifecycle, drift, approvals, contracts, financial bounds, abrupt child crashes, deletion, and worker isolation accepted. |
+
+## Phase 1 — Production Foundation
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 1.1 | Project architecture and repository | COMPLETE (with warnings) | `backend/` (`lighthouse-engine`), domain invariants, `AppConfig`, path safety, structured errors, allowlisted logging, and `PRODUCTION_ARCHITECTURE.md` accepted. |
+| 1.2 | Backend foundation | COMPLETE | FastAPI app factory, `/api/v1` health/ready/info, Pydantic schemas, HTTP error sanitization, server-generated `X-Request-ID`, `TrustedHostMiddleware`, `mypy`, and Part 1.1–1.2 security hardening. |
+| 1.3 | Database and storage foundation | COMPLETE | SQLite `WAL`/`FULL` engine, Alembic (`6e11cee40bf5`), `datasets`/`artifacts`/`source_snapshots` metadata schema, exclusive artifact storage, bounded SHA-256 integrity, and DB readiness/lifespan checks (Parquet processing deferred to Phase 2+). |
+| 1.4 | Frontend foundation | COMPLETE WITH WARNINGS | Divided into `1.4.1`, `1.4.2`, `1.4.2.1`, `1.4.3`, `1.4.4`; *Modern Engineering Studio* direction approved; outreach `0/10` still required before locking Phase 2–6 feature workflows. |
+| 1.4.1 | UI/UX research & design strategy | COMPLETE | Competitive/visual research, IA, 3 conceptual directions, contrast-audited tokens, reliability UX rules, and Google Stitch design brief in `docs/design/`. |
+| 1.4.2 | Google Stitch MCP design exploration | COMPLETE | Generated & exported 3 desktop Shell/Overview concepts (`projects/16853736077128776545`) in `docs/design/stitch/direction-{a,b,c}/`; developer selected Hybrid (*Modern Engineering Studio*). |
+| 1.4.2.1 | Design refinement & implementation handoff | COMPLETE | Unified *Modern Engineering Studio* Dark/Light Overviews, System & Settings, States (B–G), Mobile (`390×844`), `DESIGN.md`, `DESIGN_HANDOFF.md`, `REFINEMENT_REPORT.md`, and Stitch asset `77b2db5f50c241cb8a826db1e7428424`. |
+| 1.4.3 | Frontend implementation | COMPLETE | Production React 19 + TypeScript + Vite 6 + Tailwind v4 + TanStack Query foundation shell in `frontend/` implementing `DESIGN.md`, Light/Dark/System themes, and `/api/v1` readiness wiring. |
+| 1.4.4 | Backend integration & visual verification | COMPLETE WITH WARNINGS | Technically accepted with documented warnings: Vite `502`/`504` proxy classification, full-body timeout, `503`/cancellation/stale handling, drawer focus restoration, Windows Chrome verification (`1440×900`–`320×800`), screenshots, and portable scripts in `frontend/scripts/`. Standalone `dist/` serving and non-Windows/Firefox/Safari remain deferred. |
+
+## Phase 2 — Data Ingestion and Storage
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 2.1 | Secure file ingestion | COMPLETE (pending developer review) | `IngestionPolicy`, mutation security (`/api/v1/security/mutation-token`), `POST /api/v1/datasets/ingest`, streaming limits, CSV/XLSX envelope defenses, immutable snapshots, `ingestion_records` migration (`2a4f9d7c1b08`), and startup crash reconciliation. |
+| 2.2 | CSV and Excel connectors | NOT STARTED | |
+| 2.3 | Dataset management | NOT STARTED | |
+| 2.4 | Dataset deletion lifecycle | NOT STARTED | |
+
+## Phase 3 — Data Quality Engine
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 3.1 | Data profiling engine | NOT STARTED | |
+| 3.2 | Data quality scoring | NOT STARTED | |
+| 3.3 | Transformation engine | NOT STARTED | Six deterministic operations finalized prior to build. |
+| 3.4 | Recommendation and preview engine | NOT STARTED | |
+
+## Phase 4 — Reusable Pipelines
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 4.1 | Pipeline domain model | NOT STARTED | |
+| 4.2 | Pipeline execution engine | NOT STARTED | |
+| 4.3 | Pipeline approval and versioning | NOT STARTED | |
+| 4.4 | Worker and execution lifecycle | NOT STARTED | |
+
+## Phase 5 — Reliability and Recovery
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 5.1 | Data quality contracts | NOT STARTED | |
+| 5.2 | Quarantine and duplicate handling | NOT STARTED | |
+| 5.3 | Schema drift detection | NOT STARTED | |
+| 5.4 | Human-approved recovery | NOT STARTED | |
+| 5.5 | Crash-safe publication | NOT STARTED | |
+
+## Phase 6 — Complete User Experience
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 6.1 | Dataset and profiling workspace | NOT STARTED | Gated on user outreach milestone. |
+| 6.2 | Linear pipeline and recovery workspace | NOT STARTED | Gated on user outreach milestone. |
+| 6.3 | Quality dashboard and export | NOT STARTED | Gated on user outreach milestone. |
+
+## Phase 7 — Verification and Release
+
+| Part | Title | Status | Notes |
+|---|---|---|---|
+| 7.1 | Comprehensive product audit | NOT STARTED | |
+| 7.2 | NGO case study and release preparation | NOT STARTED | Uses synthetic data only. |
+| 7.3 | Final regression and release gate | NOT STARTED | |

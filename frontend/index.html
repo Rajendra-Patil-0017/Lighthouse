@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lighthouse — Navigate data with confidence</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script>
+      (function () {
+        var pref = "system";
+        try {
+          var raw = window.localStorage.getItem("lighthouse.theme");
+          if (raw === "light" || raw === "dark" || raw === "system") {
+            pref = raw;
+          }
+        } catch (_err) {
+          pref = "system";
+        }
+        var resolved = pref;
+        if (pref === "system") {
+          var dark =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          resolved = dark ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("data-theme", resolved);
+        document.documentElement.style.colorScheme = resolved;
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

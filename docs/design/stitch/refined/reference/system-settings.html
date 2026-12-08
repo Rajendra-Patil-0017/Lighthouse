@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Lighthouse — System &amp; Settings</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "tertiary-fixed": "#ffdf9f",
+            "outline-variant": "#c0c7d1",
+            "on-primary": "#ffffff",
+            "on-tertiary-container": "#ffde9d",
+            "on-primary-container": "#cbe4ff",
+            "tertiary": "#634800",
+            "primary": "#00507d",
+            "tertiary-container": "#805f00",
+            "background": "#f9f9ff",
+            "surface-container-highest": "#dae2f8",
+            "error-container": "#ffdad6",
+            "surface-container-lowest": "#ffffff",
+            "inverse-primary": "#94ccff",
+            "secondary-fixed-dim": "#79db8d",
+            "surface-dim": "#d1daef",
+            "secondary-container": "#92f5a4",
+            "on-tertiary": "#ffffff",
+            "on-error": "#ffffff",
+            "on-primary-fixed-variant": "#004b74",
+            "error": "#ba1a1a",
+            "surface": "#f9f9ff",
+            "surface-variant": "#dae2f8",
+            "on-error-container": "#93000a",
+            "on-background": "#131c2b",
+            "primary-fixed": "#cde5ff",
+            "tertiary-fixed-dim": "#f9bd22",
+            "inverse-surface": "#283141",
+            "on-secondary-fixed-variant": "#005323",
+            "surface-container-high": "#e0e8fe",
+            "surface-tint": "#006399",
+            "on-surface": "#131c2b",
+            "surface-container": "#e8eeff",
+            "on-tertiary-fixed-variant": "#5c4300",
+            "surface-container-low": "#f0f3ff",
+            "outline": "#707881",
+            "secondary": "#006d30",
+            "primary-fixed-dim": "#94ccff",
+            "on-primary-fixed": "#001d32",
+            "inverse-on-surface": "#ecf0ff",
+            "primary-container": "#0369a1",
+            "surface-bright": "#f9f9ff",
+            "on-tertiary-fixed": "#261a00",
+            "on-secondary": "#ffffff",
+            "secondary-fixed": "#95f8a7",
+            "on-secondary-container": "#007233",
+            "on-secondary-fixed": "#00210a",
+            "on-surface-variant": "#40474f"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "space-sm": "0.5rem",
+            "space-md": "1rem",
+            "space-xl": "2rem",
+            "gutter": "1rem",
+            "space-lg": "1.5rem",
+            "margin": "1.5rem",
+            "space-xs": "0.25rem"
+          },
+          "fontFamily": {
+            "body-md": ["Inter"],
+            "body-lg": ["Inter"],
+            "caption": ["Inter"],
+            "label-mono": ["JetBrains Mono"],
+            "headline-sm": ["Inter"],
+            "headline-lg": ["Inter"],
+            "label-md": ["Inter"],
+            "headline-md": ["Inter"],
+            "body-sm": ["Inter"],
+            "label-lg": ["Inter"]
+          },
+          "fontSize": {
+            "body-md": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "body-lg": ["15px", { "lineHeight": "22px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "caption": ["11px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "400" }],
+            "label-mono": ["12px", { "lineHeight": "16px", "letterSpacing": "0em", "fontWeight": "500" }],
+            "headline-sm": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "600" }],
+            "headline-lg": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "headline-md": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "500" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 18px;
+      line-height: 1;
+      vertical-align: middle;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body-md text-body-md antialiased selection:bg-primary-fixed selection:text-on-primary-fixed">
+<div class="min-h-screen flex">
+<!-- Left Sidebar (SideNavBar) -->
+<aside class="fixed left-0 top-0 bottom-0 w-54 bg-surface-container-low border-r border-outline-variant flex flex-col justify-between h-full py-space-md px-space-sm z-20" style="width: 212px;">
+<!-- Top Brand & Primary Navigation -->
+<div>
+<!-- Brand Header -->
+<div class="flex items-center justify-between px-space-xs pb-space-md mb-space-sm border-b border-outline-variant">
+<div class="flex items-center gap-space-sm">
+<div aria-label="Lighthouse geometric beacon logo" class="w-7 h-7 rounded-lg bg-surface-container-lowest border border-outline-variant flex items-center justify-center shrink-0">
+<svg fill="none" height="16" viewbox="0 0 16 16" width="16" xmlns="http://www.w3.org/2000/svg">
+<path d="M6.5 4.5H9.5L10.5 13.5H5.5L6.5 4.5Z" stroke="#131c2b" stroke-linejoin="round" stroke-width="1.25"></path>
+<path d="M5 13.5H11" stroke="#131c2b" stroke-linecap="round" stroke-width="1.25"></path>
+<circle cx="8" cy="2.75" fill="#f9bd22" r="1.5"></circle>
+</svg>
+</div>
+<div class="leading-tight">
+<div class="font-headline-sm text-headline-sm text-on-surface">Lighthouse</div>
+<div class="font-caption text-caption text-on-surface-variant">Local-First Reliability</div>
+</div>
+</div>
+<button class="p-1 rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors duration-150" title="Collapse sidebar" type="button">
+<span class="material-symbols-outlined" data-icon="dock_to_left">dock_to_left</span>
+</button>
+</div>
+<!-- Navigation Links -->
+<nav aria-label="Primary Navigation" class="space-y-space-xs">
+<a class="flex items-center gap-space-sm px-space-sm py-2 rounded-lg text-on-surface-variant font-label-md text-label-md hover:bg-surface-container hover:text-on-surface transition-colors duration-150" href="#">
+<span class="material-symbols-outlined" data-icon="dashboard">dashboard</span>
+<span>Overview</span>
+</a>
+<div class="flex items-center justify-between px-space-sm py-2 rounded-lg text-on-surface-variant opacity-65 cursor-not-allowed font-label-md text-label-md">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined" data-icon="table_chart">table_chart</span>
+<span>Datasets</span>
+</div>
+<span class="px-1.5 py-0.5 rounded bg-surface-container-lowest border border-outline-variant font-caption text-caption text-on-surface-variant">Planned</span>
+</div>
+<div class="flex items-center justify-between px-space-sm py-2 rounded-lg text-on-surface-variant opacity-65 cursor-not-allowed font-label-md text-label-md">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined" data-icon="account_tree">account_tree</span>
+<span>Pipelines</span>
+</div>
+<span class="px-1.5 py-0.5 rounded bg-surface-container-lowest border border-outline-variant font-caption text-caption text-on-surface-variant">Planned</span>
+</div>
+<div class="flex items-center justify-between px-space-sm py-2 rounded-lg text-on-surface-variant opacity-65 cursor-not-allowed font-label-md text-label-md">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined" data-icon="play_circle">play_circle</span>
+<span>Executions</span>
+</div>
+<span class="px-1.5 py-0.5 rounded bg-surface-container-lowest border border-outline-variant font-caption text-caption text-on-surface-variant">Planned</span>
+</div>
+</nav>
+</div>
+<!-- Footer Utility -->
+<div class="pt-space-sm border-t border-outline-variant space-y-space-sm">
+<a aria-current="page" class="flex items-center gap-space-sm px-space-sm py-2 rounded-r-lg text-primary border-l-2 border-primary bg-surface-container font-label-md text-label-md transition-colors duration-150" href="#">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+<span>System &amp; Settings</span>
+</a>
+<!-- 3-Way Theme Toggle -->
+<div class="px-space-xs">
+<div aria-label="Theme switcher" class="grid grid-cols-3 p-0.5 rounded-lg bg-surface-container-lowest border border-outline-variant" role="group">
+<button class="sidebar-theme-btn px-1.5 py-1 rounded font-caption text-caption bg-primary-container text-on-primary text-center transition-colors duration-150" data-sidebar-theme="light" type="button">Light</button>
+<button class="sidebar-theme-btn px-1.5 py-1 rounded font-caption text-caption text-on-surface-variant hover:text-on-surface text-center transition-colors duration-150" data-sidebar-theme="dark" type="button">Dark</button>
+<button class="sidebar-theme-btn px-1.5 py-1 rounded font-caption text-caption text-on-surface-variant hover:text-on-surface text-center transition-colors duration-150" data-sidebar-theme="system" type="button">System</button>
+</div>
+</div>
+<div class="px-space-sm pt-space-xs flex items-center gap-space-xs text-on-surface-variant">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+<span class="font-caption text-caption">Local Workspace</span>
+</div>
+</div>
+</aside>
+<!-- Main Content Shell -->
+<div class="flex-1 flex flex-col min-w-0" style="margin-left: 212px;">
+<!-- TopNavBar (44px) -->
+<header class="sticky top-0 z-10 bg-surface border-b border-outline-variant flex justify-between items-center w-full px-space-lg h-11">
+<div class="flex items-center gap-space-sm">
+<h1 class="font-headline-md text-headline-md text-on-surface">System &amp; Settings</h1>
+</div>
+<div class="flex items-center gap-space-sm">
+<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span class="font-label-md text-label-md text-on-surface">API Connected</span>
+<span class="text-outline-variant">·</span>
+<span class="font-label-mono text-label-mono text-on-surface-variant">Local (v1)</span>
+</div>
+<button class="p-1.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors duration-150" id="top-refresh-btn" title="Refresh status" type="button">
+<span class="material-symbols-outlined" data-icon="refresh">refresh</span>
+</button>
+</div>
+</header>
+<!-- Main Workspace -->
+<main class="flex-1 p-space-lg">
+<div class="max-w-[960px] mx-auto space-y-space-lg">
+<!-- Page Heading -->
+<div>
+<h2 class="font-headline-lg text-headline-lg text-on-surface">System &amp; Settings</h2>
+<p class="mt-space-xs font-body-md text-body-md text-on-surface-variant">Manage appearance and inspect local backend foundation status.</p>
+</div>
+<!-- Section 1: Appearance -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md">
+<div class="pb-space-sm mb-space-md border-b border-outline-variant">
+<h3 class="font-headline-md text-headline-md text-on-surface">Appearance</h3>
+<p class="mt-0.5 font-body-sm text-body-sm text-on-surface-variant">Choose how Lighthouse renders across your local workspace.</p>
+</div>
+<div aria-label="Theme preference" class="grid grid-cols-1 md:grid-cols-3 gap-space-sm" role="radiogroup">
+<!-- Light Option (Active) -->
+<button class="theme-card text-left p-space-sm rounded-xl border-2 border-primary-container bg-surface-container-low transition-colors duration-150" data-theme-option="light" type="button">
+<div class="flex items-center justify-between mb-1">
+<div class="flex items-center gap-1.5">
+<span class="material-symbols-outlined text-primary" data-icon="light_mode">light_mode</span>
+<span class="font-label-lg text-label-lg text-on-surface">Light</span>
+</div>
+<span class="theme-radio w-4 h-4 rounded-full bg-primary-container flex items-center justify-center">
+<span class="w-1.5 h-1.5 rounded-full bg-on-primary"></span>
+</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">High-contrast light studio canvas for daytime sessions.</p>
+</button>
+<!-- Dark Option -->
+<button class="theme-card text-left p-space-sm rounded-xl border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low transition-colors duration-150" data-theme-option="dark" type="button">
+<div class="flex items-center justify-between mb-1">
+<div class="flex items-center gap-1.5">
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="dark_mode">dark_mode</span>
+<span class="font-label-lg text-label-lg text-on-surface">Dark</span>
+</div>
+<span class="theme-radio w-4 h-4 rounded-full border border-outline-variant bg-surface-container-lowest"></span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Low-glare slate surface for extended evening analysis.</p>
+</button>
+<!-- System Option -->
+<button class="theme-card text-left p-space-sm rounded-xl border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low transition-colors duration-150" data-theme-option="system" type="button">
+<div class="flex items-center justify-between mb-1">
+<div class="flex items-center gap-1.5">
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="contrast">contrast</span>
+<span class="font-label-lg text-label-lg text-on-surface">System</span>
+</div>
+<span class="theme-radio w-4 h-4 rounded-full border border-outline-variant bg-surface-container-lowest"></span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Synchronizes with OS appearance when System is selected.</p>
+</button>
+</div>
+</section>
+<!-- Section 2: System Information -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md">
+<div class="pb-space-sm mb-space-sm border-b border-outline-variant">
+<h3 class="font-headline-md text-headline-md text-on-surface">System Information</h3>
+</div>
+<div class="divide-y divide-outline-variant">
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Application</span>
+<span class="font-label-lg text-label-lg text-on-surface">Lighthouse</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Application Version</span>
+<span class="font-label-mono text-label-mono text-on-surface tabular-nums px-2 py-0.5 rounded bg-surface-container-low border border-outline-variant">0.1.0.dev0</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">API Version</span>
+<span class="font-label-mono text-label-mono text-on-surface tabular-nums">v1</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Deployment Mode</span>
+<span class="font-label-lg text-label-lg text-on-surface">Local Single-User</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Current Stage</span>
+<span class="font-label-lg text-label-lg text-on-surface">Foundation</span>
+</div>
+</div>
+</section>
+<!-- Section 3: Foundation Readiness -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-md">
+<div class="pb-space-sm mb-space-sm border-b border-outline-variant flex items-center justify-between gap-space-md">
+<div>
+<h3 class="font-headline-md text-headline-md text-on-surface">Foundation Readiness</h3>
+<p class="mt-0.5 font-body-sm text-body-sm text-on-surface-variant">Live verification of local runtime services and metadata schema.</p>
+</div>
+<button class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary-container text-on-primary font-label-lg text-label-lg hover:bg-primary transition-colors duration-150 shrink-0" id="refresh-checks-btn" type="button">
+<span class="material-symbols-outlined" data-icon="refresh">refresh</span>
+<span>Refresh Checks</span>
+</button>
+</div>
+<!-- 5 Readiness Rows -->
+<div class="divide-y divide-outline-variant">
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-md text-body-md text-on-surface">Local API</span>
+<span class="inline-flex items-center gap-1.5 font-label-md text-label-md text-secondary">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span>Connected</span>
+</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-md text-body-md text-on-surface">Configuration</span>
+<span class="inline-flex items-center gap-1.5 font-label-md text-label-md text-secondary">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span>Valid</span>
+</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-md text-body-md text-on-surface">Workspace Storage</span>
+<span class="inline-flex items-center gap-1.5 font-label-md text-label-md text-secondary">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span>Available</span>
+</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-md text-body-md text-on-surface">Database Engine</span>
+<span class="inline-flex items-center gap-1.5 font-label-md text-label-md text-secondary">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span>Ready</span>
+</span>
+</div>
+<div class="py-2.5 flex items-center justify-between">
+<span class="font-body-md text-body-md text-on-surface">Metadata Schema</span>
+<span class="inline-flex items-center gap-1.5 font-label-md text-label-md text-secondary">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span>Up to date</span>
+</span>
+</div>
+</div>
+<!-- Expandable Technical Diagnostics -->
+<div class="mt-space-md rounded-xl border border-outline-variant bg-surface-container-low overflow-hidden">
+<button aria-expanded="true" class="w-full px-space-md py-2.5 flex items-center justify-between text-left hover:bg-surface-container transition-colors duration-150" id="diagnostics-toggle" type="button">
+<span class="font-headline-sm text-headline-sm text-on-surface">Technical Diagnostics</span>
+<span class="material-symbols-outlined text-on-surface-variant transition-transform duration-150" data-icon="expand_less" id="diagnostics-chevron">expand_less</span>
+</button>
+<div class="px-space-md pb-space-sm border-t border-outline-variant divide-y divide-outline-variant bg-surface-container-lowest" id="diagnostics-panel">
+<div class="py-2 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">API Endpoint Group</span>
+<span class="font-label-mono text-label-mono text-on-surface">/api/v1</span>
+</div>
+<div class="py-2 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Last Checked</span>
+<span class="font-label-mono text-label-mono text-secondary" id="last-checked-value">Live</span>
+</div>
+<div class="py-2 flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Correlation ID Support</span>
+<span class="font-label-mono text-label-mono text-on-surface">Server-generated req_*</span>
+</div>
+</div>
+</div>
+</section>
+</div>
+</main>
+</div>
+</div>
+<script>
+    (function () {
+      const themeCards = document.querySelectorAll('.theme-card');
+      const sidebarThemeBtns = document.querySelectorAll('.sidebar-theme-btn');
+
+      function setActiveTheme(mode) {
+        themeCards.forEach((card) => {
+          const isSelected = card.getAttribute('data-theme-option') === mode;
+          const radio = card.querySelector('.theme-radio');
+          if (isSelected) {
+            card.className = 'theme-card text-left p-space-sm rounded-xl border-2 border-primary-container bg-surface-container-low transition-colors duration-150';
+            radio.className = 'theme-radio w-4 h-4 rounded-full bg-primary-container flex items-center justify-center';
+            radio.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-on-primary"></span>';
+          } else {
+            card.className = 'theme-card text-left p-space-sm rounded-xl border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low transition-colors duration-150';
+            radio.className = 'theme-radio w-4 h-4 rounded-full border border-outline-variant bg-surface-container-lowest';
+            radio.innerHTML = '';
+          }
+        });
+
+        sidebarThemeBtns.forEach((btn) => {
+          const isSelected = btn.getAttribute('data-sidebar-theme') === mode;
+          if (isSelected) {
+            btn.className = 'sidebar-theme-btn px-1.5 py-1 rounded font-caption text-caption bg-primary-container text-on-primary text-center transition-colors duration-150';
+          } else {
+            btn.className = 'sidebar-theme-btn px-1.5 py-1 rounded font-caption text-caption text-on-surface-variant hover:text-on-surface text-center transition-colors duration-150';
+          }
+        });
+      }
+
+      themeCards.forEach((card) => {
+        card.addEventListener('click', () => setActiveTheme(card.getAttribute('data-theme-option')));
+      });
+
+      sidebarThemeBtns.forEach((btn) => {
+        btn.addEventListener('click', () => setActiveTheme(btn.getAttribute('data-sidebar-theme')));
+      });
+
+      const diagToggle = document.getElementById('diagnostics-toggle');
+      const diagPanel = document.getElementById('diagnostics-panel');
+      const diagChevron = document.getElementById('diagnostics-chevron');
+
+      diagToggle.addEventListener('click', () => {
+        const expanded = diagToggle.getAttribute('aria-expanded') === 'true';
+        diagToggle.setAttribute('aria-expanded', String(!expanded));
+        diagPanel.classList.toggle('hidden', expanded);
+        diagChevron.textContent = expanded ? 'expand_more' : 'expand_less';
+      });
+
+      const refreshBtn = document.getElementById('refresh-checks-btn');
+      const topRefreshBtn = document.getElementById('top-refresh-btn');
+      const lastChecked = document.getElementById('last-checked-value');
+
+      function triggerRefresh() {
+        lastChecked.textContent = 'Checking...';
+        setTimeout(() => {
+          lastChecked.textContent = 'Live';
+        }, 300);
+      }
+
+      refreshBtn.addEventListener('click', triggerRefresh);
+      topRefreshBtn.addEventListener('click', triggerRefresh);
+    })();
+  </script>
+</body></html>

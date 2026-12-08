@@ -1,0 +1,199 @@
+"""Structured application error model for Lighthouse Engine."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from enum import StrEnum
+from typing import Any
+
+ScalarContextValue = str | int | bool
+
+
+class ErrorCode(StrEnum):
+    """Stable machine-readable error codes for expected and internal failures."""
+
+    INVALID_INPUT = "INVALID_INPUT"
+    INVALID_CONFIGURATION = "INVALID_CONFIGURATION"
+    INVALID_IDENTIFIER = "INVALID_IDENTIFIER"
+    UNSAFE_PATH = "UNSAFE_PATH"
+    RESOURCE_NOT_FOUND = "RESOURCE_NOT_FOUND"
+    STATE_CONFLICT = "STATE_CONFLICT"
+    DATA_INTEGRITY = "DATA_INTEGRITY"
+    UNSUPPORTED_OPERATION = "UNSUPPORTED_OPERATION"
+    SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+    # Part 2.1 secure ingestion & mutation boundaries
+    UNAUTHORIZED_MUTATION = "UNAUTHORIZED_MUTATION"
+    INVALID_FILENAME = "INVALID_FILENAME"
+    EMPTY_UPLOAD = "EMPTY_UPLOAD"
+    PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+    UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
+    UNSAFE_ARCHIVE = "UNSAFE_ARCHIVE"
+    REQUEST_TIMEOUT = "REQUEST_TIMEOUT"
+    INSUFFICIENT_STORAGE = "INSUFFICIENT_STORAGE"
+    INGESTION_BUSY = "INGESTION_BUSY"
+    IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
+    STORAGE_WRITE_FAILED = "STORAGE_WRITE_FAILED"
+
+
+class LighthouseError(Exception):
+    """Base application error separating public safe payloads from internal detail."""
+
+    default_code: ErrorCode = ErrorCode.INTERNAL_ERROR
+
+    def __init__(
+        self,
+        public_message: str,
+        *,
+        code: ErrorCode | None = None,
+        context: Mapping[str, ScalarContextValue] | None = None,
+        internal_detail: str | None = None,
+    ) -> None:
+        if not public_message or not public_message.strip():
+            raise ValueError("public_message must be non-empty")
+        self.code = code or self.default_code
+        self.public_message = public_message
+        self.context: dict[str, ScalarContextValue] = _sanitize_context(context)
+        self.internal_detail = internal_detail
+        super().__init__(public_message)
+
+    def to_public_dict(self) -> dict[str, Any]:
+        """Return safe user-facing error payload without internal details or tracebacks."""
+        return {
+            "error_code": str(self.code),
+            "message": self.public_message,
+            "context": dict(self.context),
+        }
+
+
+def _sanitize_context(
+    context: Mapping[str, ScalarContextValue] | None,
+) -> dict[str, ScalarContextValue]:
+    if not context:
+        return {}
+    cleaned: dict[str, ScalarContextValue] = {}
+    for key, val in context.items():
+        if isinstance(val, (str, int, bool)):
+            cleaned[str(key)] = val
+    return cleaned
+
+
+class InvalidInputError(LighthouseError):
+    """Raised when caller-supplied input violates domain or API expectations."""
+
+    default_code = ErrorCode.INVALID_INPUT
+
+
+class InvalidConfigurationError(LighthouseError):
+    """Raised when application or workspace configuration is invalid."""
+
+    default_code = ErrorCode.INVALID_CONFIGURATION
+
+
+class InvalidIdentifierError(LighthouseError):
+    """Raised when an opaque identifier is empty or malformed."""
+
+    default_code = ErrorCode.INVALID_IDENTIFIER
+
+
+class UnsafePathError(LighthouseError):
+    """Raised when a path fails relative or workspace-containment validation."""
+
+    default_code = ErrorCode.UNSAFE_PATH
+
+
+class ResourceNotFoundError(LighthouseError):
+    """Raised when a requested dataset, snapshot, pipeline, or execution does not exist."""
+
+    default_code = ErrorCode.RESOURCE_NOT_FOUND
+
+
+class StateConflictError(LighthouseError):
+    """Raised when an operation conflicts with current lifecycle or approval state."""
+
+    default_code = ErrorCode.STATE_CONFLICT
+
+
+class DataIntegrityError(LighthouseError):
+    """Raised when checksum, schema, or structural invariants fail."""
+
+    default_code = ErrorCode.DATA_INTEGRITY
+
+
+class UnsupportedOperationError(LighthouseError):
+    """Raised when an operation is explicitly unsupported by policy or platform."""
+
+    default_code = ErrorCode.UNSUPPORTED_OPERATION
+
+
+class ServiceUnavailableError(LighthouseError):
+    """Raised when local persistence or workspace initialization is unavailable."""
+
+    default_code = ErrorCode.SERVICE_UNAVAILABLE
+
+
+class UnauthorizedMutationError(LighthouseError):
+    """Raised when mutation token, custom header, or trusted-origin validation fails."""
+
+    default_code = ErrorCode.UNAUTHORIZED_MUTATION
+
+
+class InvalidFilenameError(LighthouseError):
+    """Raised when untrusted source filename metadata is unsafe or malformed."""
+
+    default_code = ErrorCode.INVALID_FILENAME
+
+
+class EmptyUploadError(LighthouseError):
+    """Raised when an uploaded source payload is empty."""
+
+    default_code = ErrorCode.EMPTY_UPLOAD
+
+
+class PayloadTooLargeError(LighthouseError):
+    """Raised when declared or streamed upload bytes exceed configured limits."""
+
+    default_code = ErrorCode.PAYLOAD_TOO_LARGE
+
+
+class UnsupportedFormatError(LighthouseError):
+    """Raised when media type, content encoding, or source format is unsupported."""
+
+    default_code = ErrorCode.UNSUPPORTED_FORMAT
+
+
+class UnsafeArchiveError(LighthouseError):
+    """Raised when CSV/XLSX envelope or ZIP archive safety bounds are violated."""
+
+    default_code = ErrorCode.UNSAFE_ARCHIVE
+
+
+class RequestTimeoutError(LighthouseError):
+    """Raised when upload streaming or idle chunk reading exceeds configured timeout."""
+
+    default_code = ErrorCode.REQUEST_TIMEOUT
+
+
+class InsufficientStorageError(LighthouseError):
+    """Raised when free disk headroom is insufficient or ENOSPC occurs."""
+
+    default_code = ErrorCode.INSUFFICIENT_STORAGE
+
+
+class IngestionBusyError(LighthouseError):
+    """Raised when another active ingestion holds the workspace lock."""
+
+    default_code = ErrorCode.INGESTION_BUSY
+
+
+class IdempotencyConflictError(LighthouseError):
+    """Raised when an idempotency key is reused with mismatched or in-flight payload."""
+
+    default_code = ErrorCode.IDEMPOTENCY_CONFLICT
+
+
+class StorageWriteFailedError(LighthouseError):
+    """Raised when workspace staging or snapshot finalization fails I/O checks."""
+
+    default_code = ErrorCode.STORAGE_WRITE_FAILED
