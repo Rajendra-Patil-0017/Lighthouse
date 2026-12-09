@@ -1,0 +1,371 @@
+"""Parent-side supervised connector worker execution with strict exit confirmation."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from lighthouse_engine.config import ConnectorResourcePolicy, IngestionPolicy
+from lighthouse_engine.domain.connectors import ConnectorConfig
+from lighthouse_engine.errors import (
+    ConnectorSelectionRequiredError,
+    ConnectorValidationError,
+    WorkerFailedError,
+    WorkerTimeoutError,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerExecutionOutput:
+    """Validated structured summary returned by a completed connector subprocess."""
+
+    schema: dict[str, Any]
+    schema_fingerprint: str
+    row_count: int
+    column_count: int
+    provenance: dict[str, Any]
+    diagnostics: dict[str, Any]
+    parquet_bytes: int
+    sampled_peak_rss_bytes: int | None
+    duration_ms: float
+
+
+def _terminate_and_confirm_exit(
+    proc: subprocess.Popen[bytes],
+    *,
+    grace_seconds: float,
+) -> None:
+    """Terminate worker subprocess, escalate to kill/taskkill if needed, and confirm OS exit."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    deadline = time.monotonic() + grace_seconds
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return
+        time.sleep(0.05)
+
+    if sys.platform == "win32" and proc.pid:
+        try:
+            subprocess.run(  # noqa: S603
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=5.0,
+            )
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    proc.wait(timeout=5.0)
+
+
+def _serialize_policies(
+    ingestion_policy: IngestionPolicy,
+    connector_policy: ConnectorResourcePolicy,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    ing_dict = {
+        "allowed_extensions": list(ingestion_policy.allowed_extensions),
+        "max_source_bytes": ingestion_policy.max_source_bytes,
+        "stream_chunk_bytes": ingestion_policy.stream_chunk_bytes,
+        "max_concurrent_ingestions": ingestion_policy.max_concurrent_ingestions,
+        "max_upload_seconds": ingestion_policy.max_upload_seconds,
+        "idle_chunk_seconds": ingestion_policy.idle_chunk_seconds,
+        "max_metadata_header_bytes": ingestion_policy.max_metadata_header_bytes,
+        "max_filename_utf8_bytes": ingestion_policy.max_filename_utf8_bytes,
+        "min_free_disk_headroom_bytes": ingestion_policy.min_free_disk_headroom_bytes,
+        "max_xlsx_entries": ingestion_policy.max_xlsx_entries,
+        "max_xlsx_uncompressed_bytes": ingestion_policy.max_xlsx_uncompressed_bytes,
+        "max_xlsx_member_uncompressed_bytes": ingestion_policy.max_xlsx_member_uncompressed_bytes,
+        "max_xlsx_central_directory_bytes": ingestion_policy.max_xlsx_central_directory_bytes,
+        "max_xlsx_compression_ratio": ingestion_policy.max_xlsx_compression_ratio,
+        "min_ratio_check_bytes": ingestion_policy.min_ratio_check_bytes,
+        "max_xlsx_validation_seconds": ingestion_policy.max_xlsx_validation_seconds,
+        "max_xlsx_xml_bytes": ingestion_policy.max_xlsx_xml_bytes,
+    }
+    conn_dict = {
+        "max_concurrent_materializations": connector_policy.max_concurrent_materializations,
+        "worker_deadline_seconds": connector_policy.worker_deadline_seconds,
+        "worker_kill_grace_seconds": connector_policy.worker_kill_grace_seconds,
+        "max_rows": connector_policy.max_rows,
+        "max_columns": connector_policy.max_columns,
+        "max_cells": connector_policy.max_cells,
+        "max_text_utf8_bytes": connector_policy.max_text_utf8_bytes,
+        "max_logical_record_bytes": connector_policy.max_logical_record_bytes,
+        "max_parquet_bytes": connector_policy.max_parquet_bytes,
+        "max_worksheets_inspected": connector_policy.max_worksheets_inspected,
+        "max_shared_strings": connector_policy.max_shared_strings,
+        "max_shared_string_table_bytes": connector_policy.max_shared_string_table_bytes,
+        "max_sheet_row_index": connector_policy.max_sheet_row_index,
+        "max_sheet_col_index": connector_policy.max_sheet_col_index,
+        "batch_rows": connector_policy.batch_rows,
+        "polars_max_threads": connector_policy.polars_max_threads,
+        "max_diagnostics": connector_policy.max_diagnostics,
+        "max_header_bytes": connector_policy.max_header_bytes,
+        "max_worker_output_bytes": connector_policy.max_worker_output_bytes,
+    }
+    return ing_dict, conn_dict
+
+
+def run_isolated_connector_worker(
+    *,
+    input_path: Path,
+    staging_dir: Path,
+    target_parquet_path: Path,
+    connector_config: ConnectorConfig,
+    ingestion_policy: IngestionPolicy,
+    connector_policy: ConnectorResourcePolicy,
+    cancel_event: threading.Event | None = None,
+    worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
+    fault_hook: Any | None = None,
+    active_pids: list[int] | None = None,
+) -> WorkerExecutionOutput:
+    """Spawn supervised isolated Python subprocess, enforce wall deadline, and validate output."""
+    started = time.monotonic()
+    req_path = staging_dir / "worker_request.json"
+    res_path = staging_dir / "worker_result.json"
+    stderr_path = staging_dir / "worker_stderr.log"
+
+    ing_dict, conn_dict = _serialize_policies(ingestion_policy, connector_policy)
+    request_payload = {
+        "input_path": str(input_path),
+        "staging_dir": str(staging_dir),
+        "target_parquet_path": str(target_parquet_path),
+        "connector_config": connector_config.to_canonical_dict(),
+        "ingestion_policy": ing_dict,
+        "connector_policy": conn_dict,
+    }
+    req_path.write_text(json.dumps(request_payload, separators=(",", ":")), encoding="utf-8")
+
+    # Inherit safe runtime env without passing spreadsheet values in CLI argv or env vars.
+    child_env = os.environ.copy()
+    child_env["POLARS_MAX_THREADS"] = str(connector_policy.polars_max_threads)
+    child_env["RAYON_NUM_THREADS"] = str(connector_policy.polars_max_threads)
+
+    with stderr_path.open("wb") as stderr_file:
+        proc = subprocess.Popen(  # noqa: S603
+            [sys.executable, "-m", worker_module, str(req_path), str(res_path)],
+            cwd=str(staging_dir),
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
+            shell=False,
+        )
+        job_handle = _attach_win32_kill_on_close_job(proc.pid) if proc.pid else None
+        if active_pids is not None and proc.pid is not None:
+            active_pids.append(proc.pid)
+
+        deadline = started + connector_policy.worker_deadline_seconds
+        try:
+            while True:
+                if callable(fault_hook):
+                    fault_hook("during_worker_running")
+                if cancel_event is not None and cancel_event.is_set():
+                    _terminate_and_confirm_exit(
+                        proc, grace_seconds=connector_policy.worker_kill_grace_seconds
+                    )
+                    raise WorkerFailedError("Connector worker was cancelled by request abort.")
+
+                code = proc.poll()
+                if code is not None:
+                    break
+                if time.monotonic() > deadline:
+                    _terminate_and_confirm_exit(
+                        proc, grace_seconds=connector_policy.worker_kill_grace_seconds
+                    )
+                    raise WorkerTimeoutError(
+                        "Isolated connector worker exceeded execution deadline."
+                    )
+                time.sleep(0.03)
+        except Exception:
+            _terminate_and_confirm_exit(
+                proc, grace_seconds=connector_policy.worker_kill_grace_seconds
+            )
+            raise
+        finally:
+            _close_win32_job(job_handle)
+
+    duration_ms = round((time.monotonic() - started) * 1000.0, 3)
+
+    if not res_path.is_file():
+        raise WorkerFailedError(
+            "Connector worker exited without producing a result payload.",
+            internal_detail=f"exit_code={code}",
+        )
+    if res_path.stat().st_size > connector_policy.max_worker_output_bytes:
+        raise WorkerFailedError("Connector worker output payload exceeded maximum allowed size.")
+
+    try:
+        parsed = json.loads(res_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise WorkerFailedError(
+            "Connector worker returned malformed or unreadable output."
+        ) from exc
+
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("ok"), bool):
+        raise WorkerFailedError("Connector worker output protocol violated.")
+
+    if not parsed["ok"]:
+        err_code = str(parsed.get("error_code", "WORKER_FAILED"))
+        pub_msg = str(parsed.get("public_message", "Connector parsing failed."))
+        raw_ctx = parsed.get("context")
+        ctx = (
+            {str(k): v for k, v in raw_ctx.items() if isinstance(v, (str, int, bool))}
+            if isinstance(raw_ctx, dict)
+            else {}
+        )
+        if err_code == "CONNECTOR_SELECTION_REQUIRED":
+            raise ConnectorSelectionRequiredError(pub_msg, context=ctx)
+        if err_code in {"CONNECTOR_VALIDATION_FAILED", "INVALID_INPUT"}:
+            raise ConnectorValidationError(pub_msg, context=ctx)
+        raise WorkerFailedError(pub_msg, context=ctx)
+
+    if code != 0:
+        raise WorkerFailedError(
+            "Connector worker returned success payload with non-zero exit code."
+        )
+
+    try:
+        schema = parsed["schema"]
+        schema_fp = str(parsed["schema_fingerprint"])
+        row_count = int(parsed["row_count"])
+        column_count = int(parsed["column_count"])
+        provenance = parsed["provenance"]
+        diagnostics = parsed["diagnostics"]
+        parquet_bytes = int(parsed["parquet_bytes"])
+        rss_raw = parsed.get("sampled_peak_rss_bytes")
+        rss_val = (
+            int(rss_raw) if isinstance(rss_raw, int) and not isinstance(rss_raw, bool) else None
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WorkerFailedError("Connector worker output is missing required fields.") from exc
+
+    if (
+        not isinstance(schema, dict)
+        or not isinstance(provenance, dict)
+        or not isinstance(diagnostics, dict)
+    ):
+        raise WorkerFailedError("Connector worker output field types are invalid.")
+
+    return WorkerExecutionOutput(
+        schema=schema,
+        schema_fingerprint=schema_fp,
+        row_count=row_count,
+        column_count=column_count,
+        provenance=provenance,
+        diagnostics=diagnostics,
+        parquet_bytes=parquet_bytes,
+        sampled_peak_rss_bytes=rss_val,
+        duration_ms=duration_ms,
+    )
+
+
+def _attach_win32_kill_on_close_job(pid: int) -> int | None:
+    """Bind child PID on Windows to an anonymous KILL_ON_CLOSE Job Object if permitted."""
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class _JOB_BASIC_LIMIT_INFO(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _JOB_EXTENDED_LIMIT_INFO(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JOB_BASIC_LIMIT_INFO),
+            ("IoInfo", _IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    job_handle = kernel32.CreateJobObjectW(None, None)
+    if not job_handle:
+        return None
+    proc_handle = None
+    try:
+        info = _JOB_EXTENDED_LIMIT_INFO()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_CLOSE
+        if not kernel32.SetInformationJobObject(
+            job_handle, 9, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            kernel32.CloseHandle(job_handle)
+            return None
+        # PROCESS_SET_QUOTA (0x0100) | PROCESS_TERMINATE (0x0001)
+        proc_handle = kernel32.OpenProcess(0x0101, False, pid)
+        if not proc_handle or not kernel32.AssignProcessToJobObject(job_handle, proc_handle):
+            kernel32.CloseHandle(job_handle)
+            return None
+        return int(job_handle)
+    except Exception:  # noqa: BLE001
+        kernel32.CloseHandle(job_handle)
+        return None
+    finally:
+        if proc_handle:
+            kernel32.CloseHandle(proc_handle)
+
+
+def _close_win32_job(job_handle: int | None) -> None:
+    if sys.platform != "win32" or not job_handle:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle(wintypes.HANDLE(job_handle))
+
+
+_ = field  # keep dataclass import parity clean

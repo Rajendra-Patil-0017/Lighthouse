@@ -36,6 +36,13 @@ class ErrorCode(StrEnum):
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
     STORAGE_WRITE_FAILED = "STORAGE_WRITE_FAILED"
 
+    # Part 2.2 connectors & isolated materialization
+    CONNECTOR_VALIDATION_FAILED = "CONNECTOR_VALIDATION_FAILED"
+    CONNECTOR_SELECTION_REQUIRED = "CONNECTOR_SELECTION_REQUIRED"
+    CONNECTOR_BUSY = "CONNECTOR_BUSY"
+    WORKER_TIMEOUT = "WORKER_TIMEOUT"
+    WORKER_FAILED = "WORKER_FAILED"
+
 
 class LighthouseError(Exception):
     """Base application error separating public safe payloads from internal detail."""
@@ -197,3 +204,33 @@ class StorageWriteFailedError(LighthouseError):
     """Raised when workspace staging or snapshot finalization fails I/O checks."""
 
     default_code = ErrorCode.STORAGE_WRITE_FAILED
+
+
+class ConnectorValidationError(LighthouseError):
+    """Raised when source table structure, format semantics, or limits fail connector checks."""
+
+    default_code = ErrorCode.CONNECTOR_VALIDATION_FAILED
+
+
+class ConnectorSelectionRequiredError(LighthouseError):
+    """Raised when an explicit worksheet or delimiter selection is required before parsing."""
+
+    default_code = ErrorCode.CONNECTOR_SELECTION_REQUIRED
+
+
+class ConnectorBusyError(LighthouseError):
+    """Raised when another active workspace operation prevents starting materialization."""
+
+    default_code = ErrorCode.CONNECTOR_BUSY
+
+
+class WorkerTimeoutError(LighthouseError):
+    """Raised when the isolated parser subprocess exceeds its wall-clock deadline."""
+
+    default_code = ErrorCode.WORKER_TIMEOUT
+
+
+class WorkerFailedError(LighthouseError):
+    """Raised when the isolated parser subprocess exits abnormally or returns invalid output."""
+
+    default_code = ErrorCode.WORKER_FAILED

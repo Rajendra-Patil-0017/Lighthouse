@@ -1,6 +1,6 @@
 # Production Reliability Acceptance Tests
 
-> **Scope distinction:** This register defines the production reliability acceptance tests for Lighthouse Core (`v0.1.0`). They are **completely separate** from the laboratory tests in `lighthouse-lab/tests/` and the Phase 1.1–1.4.4 + Part 2.1 backend/frontend foundation and secure-ingestion verification tests in `backend/tests/` and `frontend/src/` (all `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`).
+> **Scope distinction:** This register defines the production reliability acceptance tests for Lighthouse Core (`v0.1.0`). They are **completely separate** from the laboratory tests in `lighthouse-lab/tests/` and the Phase 1.1–1.4.4 + Parts 2.1–2.2 backend/frontend foundation, ingestion, and connector verification tests in `backend/tests/` and `frontend/src/` (all `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`).
 >
 > **Traceability note:** Existing `DF-T*` identifiers from the earlier `DataForge` naming are preserved for continuity.
 

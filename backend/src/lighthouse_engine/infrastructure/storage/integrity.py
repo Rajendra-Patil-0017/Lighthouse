@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import BinaryIO
 
-from lighthouse_engine.errors import ResourceNotFoundError, ServiceUnavailableError
+from lighthouse_engine.errors import (
+    DataIntegrityError,
+    ResourceNotFoundError,
+    ServiceUnavailableError,
+)
 from lighthouse_engine.infrastructure.paths import resolve_contained_path
 
 
@@ -103,3 +110,72 @@ def verify_file_integrity(
         actual_sha256_hex=measured.sha256_hex,
         actual_byte_size=measured.byte_size,
     )
+
+
+def open_verified_file_handle(
+    workspace_root: Path,
+    relative_path: str | Path,
+    *,
+    expected_sha256: str,
+    expected_byte_size: int,
+    chunk_size: int = 65536,
+) -> BinaryIO:
+    """Open one descriptor, verify exact byte size & SHA-256 on it, and rewind to offset 0."""
+    target = resolve_contained_path(workspace_root, relative_path)
+    flags = os.O_RDONLY
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+
+    try:
+        fd = os.open(target, flags)
+    except FileNotFoundError as exc:
+        raise ResourceNotFoundError(
+            "Committed artifact file is missing from workspace storage.",
+            context={"entity_type": "artifact"},
+        ) from exc
+    except OSError as exc:
+        raise ServiceUnavailableError(
+            "Committed artifact file could not be opened safely.",
+            context={"entity_type": "artifact"},
+            internal_detail=type(exc).__name__,
+        ) from exc
+
+    handle: BinaryIO | None = None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise DataIntegrityError(
+                "Committed artifact path is not a regular file.",
+                context={"entity_type": "artifact"},
+            )
+        handle = os.fdopen(fd, "rb")
+        fd = -1  # Ownership transferred to handle.
+        digest = hashlib.sha256()
+        total_bytes = 0
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+            total_bytes += len(chunk)
+
+        if total_bytes != expected_byte_size:
+            raise DataIntegrityError(
+                "Committed artifact byte size does not match registered metadata.",
+                context={"entity_type": "artifact"},
+            )
+        if digest.hexdigest() != expected_sha256:
+            raise DataIntegrityError(
+                "Committed artifact SHA-256 checksum does not match registered metadata.",
+                context={"entity_type": "artifact"},
+            )
+        handle.seek(0)
+        return handle
+    except Exception:
+        if handle is not None:
+            handle.close()
+        elif fd >= 0:
+            os.close(fd)
+        raise

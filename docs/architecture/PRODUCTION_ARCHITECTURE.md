@@ -1,6 +1,6 @@
 # Lighthouse Production Architecture (`Part 1.1` Foundation)
 
-> **Implementation boundary:** Parts 1.1–1.3 (`lighthouse-engine` core foundation, FastAPI HTTP transport in `api/`, and SQLite/Alembic/artifact storage foundation in `infrastructure/`) are implemented today (`1.2–1.3` pending review). Parquet dataset processing, React UI (`Part 1.4+`, gated on `>= 10` user outreach), ingestion connectors, transformations, quarantine, and publication engines belong to later parts and are **not implemented**.
+> **Implementation boundary:** Parts 1.1–1.4.4 (foundation backend, SQLite/Alembic persistence, and React/Vite frontend shell) plus Parts 2.1–2.2 (secure source snapshot ingestion and preservation-first CSV/XLSX canonical Parquet connectors) are implemented (`2.1`–`2.2` pending review). Dataset listing/previews (`Part 2.3`), deletion (`Part 2.4`), profiling, transformations, quarantine, pipeline execution (`Phase 3+`), and upload/preview UI (`Phase 6`, gated on `0/10` outreach) are **not implemented**.
 
 ## 1. Architectural Goals
 
@@ -48,7 +48,8 @@ flowchart TD
 | FastAPI transport (`api/`) | API | `Implemented (Part 1.2)` | App factory, DB lifespan init/disposal, `/api/v1/health`, `/health/ready`, `/system/info`, error translation, request correlation, `TrustedHostMiddleware`. See [API_FOUNDATION.md](API_FOUNDATION.md). |
 | React / Vite frontend (`frontend/`) | Web UI | `Implemented & Verified (Parts 1.4.3–1.4.4)` | React 19 + TypeScript + Vite 6 + Tailwind v4 shell, `DESIGN.md` semantic tokens, synchronized themes, `/api/v1` readiness client, and Vite `502`/`504` proxy isolation. See [FRONTEND_FOUNDATION.md](FRONTEND_FOUNDATION.md) and [FRONTEND_VERIFICATION.md](FRONTEND_VERIFICATION.md). |
 | SQLite & artifact storage (`infrastructure/database/`, `infrastructure/storage/`) | Infrastructure | `Implemented (Part 1.3)` | SQLite `WAL`/`FULL` engine, Alembic (`6e11cee40bf5`), `datasets`/`artifacts`/`source_snapshots` CRUD, exclusive write, SHA-256 integrity. See [PERSISTENCE_FOUNDATION.md](PERSISTENCE_FOUNDATION.md). |
-| Parquet / pipeline / quarantine storage | Infrastructure | `Approved future (Phase 2+)` | Dataset ingestion, `zstd` Parquet outputs, quarantine, and crash-safe publication. |
+| CSV & XLSX canonical connectors (`infrastructure/connectors/`) | Infrastructure | `Implemented (Part 2.2)` | Preservation-first RFC-4180 CSV & Expat OOXML XLSX extractors, `polars` `pl.String` Zstd Parquet batches, supervised worker subprocess, and roundtrip checks (`polars` isolated strictly here). See [DATA_CONNECTORS.md](DATA_CONNECTORS.md). |
+| Profiling, transforms & quarantine storage | Infrastructure | `Approved future (Parts 2.3–5)` | Dataset preview/deletion, profiling, six transforms, quarantine, and pipeline publication. |
 
 ## 4. Local-First Deployment, Configuration & Workspace Ownership
 

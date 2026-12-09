@@ -11,7 +11,9 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -61,8 +63,8 @@ class ArtifactORM(Base):
         UniqueConstraint("id", "dataset_id", name="uq_artifacts_id_dataset"),
         CheckConstraint("byte_size >= 0", name="ck_artifacts_byte_size_non_negative"),
         CheckConstraint(
-            "category IN ('source_snapshot', 'processed_output', 'quarantine', "
-            "'staging', 'orphan', 'preview')",
+            "category IN ('source_snapshot', 'canonical_dataset', 'processed_output', "
+            "'quarantine', 'staging', 'orphan', 'preview')",
             name="ck_artifacts_category_valid",
         ),
         Index("ix_artifacts_dataset_category", "dataset_id", "category"),
@@ -161,3 +163,72 @@ class IngestionRecordORM(Base):
     sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class ConnectorMaterializationORM(Base):
+    """Persistent derived canonical Parquet provenance and reproducibility record."""
+
+    __tablename__ = "connector_materializations"
+    __table_args__ = (
+        ForeignKeyConstraint(["dataset_id"], ["datasets.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["source_snapshot_id"], ["source_snapshots.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["source_artifact_id"], ["artifacts.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["derived_artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_materializations_derived_artifact_same_dataset",
+        ),
+        UniqueConstraint("derived_artifact_id", name="uq_materializations_derived_artifact"),
+        Index(
+            "uq_materializations_succeeded_identity",
+            "source_snapshot_id",
+            "source_sha256_hex",
+            "config_fingerprint",
+            "connector_version",
+            "canonical_version",
+            unique=True,
+            sqlite_where=text("status = 'succeeded'"),
+        ),
+        CheckConstraint(
+            "source_format IN ('csv', 'xlsx')",
+            name="ck_materializations_source_format",
+        ),
+        CheckConstraint(
+            "status IN ('succeeded', 'failed')",
+            name="ck_materializations_status",
+        ),
+        CheckConstraint(
+            "row_count >= 0 AND column_count >= 0 AND derived_byte_size >= 0",
+            name="ck_materializations_counts_non_negative",
+        ),
+        Index(
+            "ix_materializations_snapshot_created",
+            "source_snapshot_id",
+            "created_at_utc",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
+    derived_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    derived_sha256_hex: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    derived_byte_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    connector_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    canonical_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_format: Mapped[str] = mapped_column(String(16), nullable=False)
+    config_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False)
+    schema_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    schema_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provenance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    diagnostics_json: Mapped[str] = mapped_column(Text, nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    column_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    completed_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)

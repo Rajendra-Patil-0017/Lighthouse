@@ -1,6 +1,6 @@
-# Lighthouse API Foundation (`Part 1.2`)
+# Lighthouse API Foundation (`Part 1.2` + `Parts 2.1–2.2`)
 
-> **Scope notice:** Parts 1.2–1.3 and Part 2.1 (HTTP transport, SQLite/Alembic/artifact storage foundation, local mutation security, and secure raw CSV/XLSX source snapshot ingestion) are implemented. Spreadsheet parsing (`Part 2.2`), dataset listing/preview (`Part 2.3`), deletion (`Part 2.4`), profiling/pipeline execution (`Phase 3+`), and upload UI (`Phase 6`) remain **not implemented**.
+> **Scope notice:** Parts 1.2–1.3 and Parts 2.1–2.2 (HTTP transport, SQLite/Alembic persistence, local mutation security, secure raw CSV/XLSX ingestion, connector discovery, and isolated canonical Parquet materialization) are implemented. Dataset listing/preview (`Part 2.3`), deletion (`Part 2.4`), profiling/pipeline execution (`Phase 3+`), and upload UI (`Phase 6`) remain **not implemented**.
 
 ## 1. Application Factory & Lifespan
 
@@ -19,6 +19,8 @@
 | `GET` | `/api/v1/system/info` | `200 OK` | Non-sensitive app metadata (`name`, `version`, `api_version`, `deployment_mode`, `development_stage`). |
 | `GET` | `/api/v1/security/mutation-token` | `200 OK` | Issues the process-scoped local mutation token (`X-Lighthouse-Mutation-Token`) to trusted local browser origins (`Origin` / `Sec-Fetch-Site`) or explicit non-browser CLI callers (`X-Lighthouse-Client: cli`). |
 | `POST` | `/api/v1/datasets/ingest` | `201 Created` / `200 OK` | Bounded streaming raw binary (`application/octet-stream`) CSV/XLSX source snapshot ingestion with envelope validation, SHA-256 verification, atomic SQLite metadata commit, and idempotent replay (`200`). See [SECURE_INGESTION.md](SECURE_INGESTION.md). |
+| `GET` | `/api/v1/source-snapshots/{snapshot_id}/connector-info` | `200 OK` | Read-only inspection of a verified source snapshot (`csv` delimiter discovery / `xlsx` worksheets, `date_system`, default config, and selection requirement). See [DATA_CONNECTORS.md](DATA_CONNECTORS.md). |
+| `POST` | `/api/v1/source-snapshots/{snapshot_id}/materialize` | `201 Created` / `200 OK` | Verifies mutation credentials, runs isolated CSV/XLSX connector worker, validates canonical nullable `String` Zstd Parquet, and commits provenance (`201`) or reuses verified output (`200`). See [DATA_CONNECTORS.md](DATA_CONNECTORS.md). |
 | `GET` | `/docs`, `/openapi.json` | `200 OK` | Interactive Swagger UI and machine-readable OpenAPI schema. |
 
 *(Note: `/docs` Swagger UI assets depend on external CDN JS/CSS unless bundled later; `/openapi.json` and all `/api/v1/*` endpoints work fully offline.)*
@@ -37,7 +39,7 @@ All error responses use `ErrorResponse` (`X-Request-ID` header always included):
 }
 ```
 
-- `LighthouseError` maps `INVALID_INPUT` / `INVALID_IDENTIFIER` / `UNSAFE_PATH` / `UNSUPPORTED_OPERATION` / `INVALID_FILENAME` / `EMPTY_UPLOAD` -> `400`, `UNAUTHORIZED_MUTATION` -> `403`, `RESOURCE_NOT_FOUND` -> `404`, `REQUEST_TIMEOUT` -> `408`, `STATE_CONFLICT` / `INGESTION_BUSY` / `IDEMPOTENCY_CONFLICT` -> `409`, `PAYLOAD_TOO_LARGE` -> `413`, `UNSUPPORTED_FORMAT` -> `415`, `DATA_INTEGRITY` / `UNSAFE_ARCHIVE` -> `422`, `INVALID_CONFIGURATION` / `SERVICE_UNAVAILABLE` / `STORAGE_WRITE_FAILED` -> `503`, `INSUFFICIENT_STORAGE` -> `507`, `INTERNAL_ERROR` -> `500`.
+- `LighthouseError` maps `INVALID_INPUT` / `INVALID_IDENTIFIER` / `UNSAFE_PATH` / `UNSUPPORTED_OPERATION` / `INVALID_FILENAME` / `EMPTY_UPLOAD` -> `400`, `UNAUTHORIZED_MUTATION` -> `403`, `RESOURCE_NOT_FOUND` -> `404`, `REQUEST_TIMEOUT` / `WORKER_TIMEOUT` -> `408`, `STATE_CONFLICT` / `INGESTION_BUSY` / `IDEMPOTENCY_CONFLICT` / `CONNECTOR_SELECTION_REQUIRED` / `CONNECTOR_BUSY` -> `409`, `PAYLOAD_TOO_LARGE` -> `413`, `UNSUPPORTED_FORMAT` -> `415`, `DATA_INTEGRITY` / `UNSAFE_ARCHIVE` / `CONNECTOR_VALIDATION_FAILED` -> `422`, `INVALID_CONFIGURATION` / `SERVICE_UNAVAILABLE` / `STORAGE_WRITE_FAILED` / `WORKER_FAILED` -> `503`, `INSUFFICIENT_STORAGE` -> `507`, `INTERNAL_ERROR` -> `500`.
 - `RequestValidationError` (`422`, `VALIDATION_ERROR`) returns controlled `error_count` and Pydantic `error_types` only—never echoed keys, nested dictionary paths, or submitted input values.
 - `StarletteHTTPException` preserves framework headers (e.g., `Allow` on `405`).
 - Unexpected exceptions (`500`) log structured safe metadata internally and return a generic message without tracebacks or `internal_detail`.

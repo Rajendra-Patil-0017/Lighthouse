@@ -59,7 +59,7 @@ def resolve_contained_path(workspace_root: Path, relative_path: str | Path) -> P
     cursor = root_resolved
     for part in rel.parts:
         cursor = cursor / part
-        if cursor.exists() and (cursor.is_symlink() or cursor.is_junction()):
+        if cursor.is_symlink() or cursor.is_junction():
             raise UnsafePathError(
                 "Symbolic links or junctions are not permitted in workspace paths."
             )

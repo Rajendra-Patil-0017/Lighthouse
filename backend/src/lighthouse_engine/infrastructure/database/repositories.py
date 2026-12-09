@@ -9,7 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from lighthouse_engine.domain.identifiers import ArtifactId, DatasetId, IngestionId, SnapshotId
+from lighthouse_engine.domain.identifiers import (
+    ArtifactId,
+    DatasetId,
+    IngestionId,
+    MaterializationId,
+    SnapshotId,
+)
 from lighthouse_engine.domain.models import ensure_utc_datetime
 from lighthouse_engine.errors import (
     DataIntegrityError,
@@ -21,6 +27,7 @@ from lighthouse_engine.errors import (
 from lighthouse_engine.infrastructure.database.engine import DbSessionFactory, session_scope
 from lighthouse_engine.infrastructure.database.models import (
     ArtifactORM,
+    ConnectorMaterializationORM,
     DatasetORM,
     IngestionRecordORM,
     SourceSnapshotORM,
@@ -93,6 +100,35 @@ class DatasetMetadataBundle:
     snapshots: tuple[SourceSnapshotRecord, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ConnectorMaterializationRecord:
+    """Returned committed canonical Parquet materialization metadata."""
+
+    id: MaterializationId
+    dataset_id: DatasetId
+    source_snapshot_id: SnapshotId
+    source_artifact_id: ArtifactId
+    source_sha256_hex: str
+    derived_artifact_id: ArtifactId | None
+    derived_sha256_hex: str | None
+    derived_byte_size: int
+    connector_version: str
+    canonical_version: str
+    source_format: str
+    config_fingerprint: str
+    config_json: str
+    schema_fingerprint: str | None
+    schema_json: str | None
+    provenance_json: str | None
+    diagnostics_json: str
+    row_count: int
+    column_count: int
+    status: str
+    error_code: str | None
+    created_at_utc: dt.datetime
+    completed_at_utc: dt.datetime
+
+
 def _translate_flush_error(exc: SQLAlchemyError, *, entity: str) -> Exception:
     if isinstance(exc, IntegrityError):
         msg = str(exc.orig).lower() if exc.orig else ""
@@ -163,6 +199,38 @@ def _to_ingestion_record(row: IngestionRecordORM) -> IngestionRecord:
         sha256_hex=row.sha256_hex,
         byte_size=row.byte_size,
         created_at_utc=row.created_at_utc,
+    )
+
+
+def _to_materialization_record(
+    row: ConnectorMaterializationORM,
+) -> ConnectorMaterializationRecord:
+    return ConnectorMaterializationRecord(
+        id=MaterializationId(row.id),
+        dataset_id=DatasetId(row.dataset_id),
+        source_snapshot_id=SnapshotId(row.source_snapshot_id),
+        source_artifact_id=ArtifactId(row.source_artifact_id),
+        source_sha256_hex=row.source_sha256_hex,
+        derived_artifact_id=(
+            ArtifactId(row.derived_artifact_id) if row.derived_artifact_id is not None else None
+        ),
+        derived_sha256_hex=row.derived_sha256_hex,
+        derived_byte_size=row.derived_byte_size,
+        connector_version=row.connector_version,
+        canonical_version=row.canonical_version,
+        source_format=row.source_format,
+        config_fingerprint=row.config_fingerprint,
+        config_json=row.config_json,
+        schema_fingerprint=row.schema_fingerprint,
+        schema_json=row.schema_json,
+        provenance_json=row.provenance_json,
+        diagnostics_json=row.diagnostics_json,
+        row_count=row.row_count,
+        column_count=row.column_count,
+        status=row.status,
+        error_code=row.error_code,
+        created_at_utc=row.created_at_utc,
+        completed_at_utc=row.completed_at_utc,
     )
 
 
@@ -414,6 +482,36 @@ def list_committed_snapshot_artifacts_tx(
         return list_source_snapshot_artifacts(session)
 
 
+def list_committed_snapshots_with_artifacts_tx(
+    session_factory: DbSessionFactory,
+) -> tuple[tuple[SourceSnapshotRecord, ArtifactRecord | None], ...]:
+    """List every committed source snapshot paired with its backing artifact record."""
+    with session_factory() as session:
+        snap_rows = session.scalars(
+            select(SourceSnapshotORM).order_by(
+                SourceSnapshotORM.created_at_utc, SourceSnapshotORM.id
+            )
+        ).all()
+        return tuple(
+            (_to_snapshot_record(row), get_artifact(session, ArtifactId(row.source_artifact_id)))
+            for row in snap_rows
+        )
+
+
+def lookup_committed_snapshot_bundle_tx(
+    session_factory: DbSessionFactory,
+    *,
+    dataset_id: DatasetId,
+    snapshot_id: SnapshotId,
+) -> tuple[DatasetRecord | None, SourceSnapshotRecord | None, ArtifactRecord | None]:
+    """Fetch dataset, snapshot, and backing artifact inside one read-only session."""
+    with session_factory() as session:
+        ds = get_dataset(session, dataset_id)
+        snap = get_source_snapshot(session, snapshot_id)
+        art = get_artifact(session, snap.source_artifact_id) if snap is not None else None
+        return ds, snap, art
+
+
 def lookup_ingestion_and_dataset_tx(
     session_factory: DbSessionFactory,
     *,
@@ -504,3 +602,223 @@ def commit_ingestion_bundle_tx(
         if callable(before_commit_hook):
             before_commit_hook("during_transaction_before_commit")
         return committed_name
+
+
+def lookup_snapshot_by_id_tx(
+    session_factory: DbSessionFactory,
+    snapshot_id: SnapshotId,
+) -> tuple[DatasetRecord | None, SourceSnapshotRecord | None, ArtifactRecord | None]:
+    """Fetch dataset, snapshot, and backing source artifact by snapshot_id alone."""
+    with session_factory() as session:
+        snap = get_source_snapshot(session, snapshot_id)
+        if snap is None:
+            return None, None, None
+        ds = get_dataset(session, snap.dataset_id)
+        art = get_artifact(session, snap.source_artifact_id)
+        return ds, snap, art
+
+
+def list_committed_canonical_artifacts_tx(
+    session_factory: DbSessionFactory,
+) -> tuple[ArtifactRecord, ...]:
+    """List all committed canonical_dataset derived Parquet artifacts."""
+    with session_factory() as session:
+        rows = session.scalars(
+            select(ArtifactORM)
+            .where(ArtifactORM.category == "canonical_dataset")
+            .order_by(ArtifactORM.created_at_utc, ArtifactORM.id)
+        ).all()
+        return tuple(_to_artifact_record(r) for r in rows)
+
+
+def list_committed_materializations_with_artifacts_tx(
+    session_factory: DbSessionFactory,
+) -> tuple[tuple[ConnectorMaterializationRecord, ArtifactRecord | None], ...]:
+    """List succeeded materializations paired with their derived artifact metadata."""
+    with session_factory() as session:
+        rows = session.scalars(
+            select(ConnectorMaterializationORM)
+            .where(ConnectorMaterializationORM.status == "succeeded")
+            .order_by(
+                ConnectorMaterializationORM.created_at_utc,
+                ConnectorMaterializationORM.id,
+            )
+        ).all()
+        return tuple(
+            (
+                _to_materialization_record(r),
+                get_artifact(session, ArtifactId(r.derived_artifact_id))
+                if r.derived_artifact_id is not None
+                else None,
+            )
+            for r in rows
+        )
+
+
+def lookup_succeeded_materialization_tx(
+    session_factory: DbSessionFactory,
+    *,
+    source_snapshot_id: SnapshotId,
+    source_sha256_hex: str,
+    config_fingerprint: str,
+    connector_version: str,
+    canonical_version: str,
+) -> tuple[ConnectorMaterializationRecord | None, ArtifactRecord | None]:
+    """Look up an existing succeeded materialization matching full logical identity."""
+    with session_factory() as session:
+        row = session.scalar(
+            select(ConnectorMaterializationORM).where(
+                ConnectorMaterializationORM.status == "succeeded",
+                ConnectorMaterializationORM.source_snapshot_id == str(source_snapshot_id),
+                ConnectorMaterializationORM.source_sha256_hex == source_sha256_hex,
+                ConnectorMaterializationORM.config_fingerprint == config_fingerprint,
+                ConnectorMaterializationORM.connector_version == connector_version,
+                ConnectorMaterializationORM.canonical_version == canonical_version,
+            )
+        )
+        if row is None:
+            return None, None
+        mat = _to_materialization_record(row)
+        art = get_artifact(session, mat.derived_artifact_id) if mat.derived_artifact_id else None
+        return mat, art
+
+
+def lookup_committed_materialization_by_id_tx(
+    session_factory: DbSessionFactory,
+    materialization_id: MaterializationId,
+) -> ConnectorMaterializationRecord | None:
+    """Fetch committed materialization record by ID in a fresh session."""
+    with session_factory() as session:
+        row = session.get(ConnectorMaterializationORM, str(materialization_id))
+        return _to_materialization_record(row) if row is not None else None
+
+
+def commit_materialization_bundle_tx(
+    session_factory: DbSessionFactory,
+    *,
+    materialization_id: MaterializationId,
+    dataset_id: DatasetId,
+    source_snapshot_id: SnapshotId,
+    source_artifact_id: ArtifactId,
+    source_sha256_hex: str,
+    derived_artifact_id: ArtifactId,
+    derived_relative_path: str,
+    derived_sha256_hex: str,
+    derived_byte_size: int,
+    connector_version: str,
+    canonical_version: str,
+    source_format: str,
+    config_fingerprint: str,
+    config_json: str,
+    schema_fingerprint: str,
+    schema_json: str,
+    provenance_json: str,
+    diagnostics_json: str,
+    row_count: int,
+    column_count: int,
+    created_at_utc: dt.datetime,
+    completed_at_utc: dt.datetime,
+    before_commit_hook: object | None = None,
+) -> ConnectorMaterializationRecord:
+    """Atomically register derived canonical_dataset artifact and succeeded materialization."""
+    c_ts = ensure_utc_datetime(created_at_utc, field_name="created_at_utc")
+    done_ts = ensure_utc_datetime(completed_at_utc, field_name="completed_at_utc")
+    with session_scope(session_factory) as session:
+        touch_dataset_updated_at(session, dataset_id=dataset_id, now_utc=done_ts)
+        create_artifact(
+            session,
+            artifact_id=derived_artifact_id,
+            dataset_id=dataset_id,
+            category="canonical_dataset",
+            relative_path=derived_relative_path,
+            sha256_hex=derived_sha256_hex,
+            byte_size=derived_byte_size,
+            now_utc=done_ts,
+        )
+        row = ConnectorMaterializationORM(
+            id=str(materialization_id),
+            dataset_id=str(dataset_id),
+            source_snapshot_id=str(source_snapshot_id),
+            source_artifact_id=str(source_artifact_id),
+            source_sha256_hex=source_sha256_hex,
+            derived_artifact_id=str(derived_artifact_id),
+            derived_sha256_hex=derived_sha256_hex,
+            derived_byte_size=derived_byte_size,
+            connector_version=connector_version,
+            canonical_version=canonical_version,
+            source_format=source_format,
+            config_fingerprint=config_fingerprint,
+            config_json=config_json,
+            schema_fingerprint=schema_fingerprint,
+            schema_json=schema_json,
+            provenance_json=provenance_json,
+            diagnostics_json=diagnostics_json,
+            row_count=row_count,
+            column_count=column_count,
+            status="succeeded",
+            error_code=None,
+            created_at_utc=c_ts,
+            completed_at_utc=done_ts,
+        )
+        session.add(row)
+        try:
+            session.flush()
+        except SQLAlchemyError as exc:
+            raise _translate_flush_error(exc, entity="connector_materialization") from exc
+        if callable(before_commit_hook):
+            before_commit_hook("during_transaction_before_commit")
+        return _to_materialization_record(row)
+
+
+def record_failed_materialization_tx(
+    session_factory: DbSessionFactory,
+    *,
+    materialization_id: MaterializationId,
+    dataset_id: DatasetId,
+    source_snapshot_id: SnapshotId,
+    source_artifact_id: ArtifactId,
+    source_sha256_hex: str,
+    connector_version: str,
+    canonical_version: str,
+    source_format: str,
+    config_fingerprint: str,
+    config_json: str,
+    diagnostics_json: str,
+    error_code: str,
+    created_at_utc: dt.datetime,
+    completed_at_utc: dt.datetime,
+) -> None:
+    """Persist an explicit failed materialization state without registering any derived artifact."""
+    c_ts = ensure_utc_datetime(created_at_utc, field_name="created_at_utc")
+    done_ts = ensure_utc_datetime(completed_at_utc, field_name="completed_at_utc")
+    with session_scope(session_factory) as session:
+        row = ConnectorMaterializationORM(
+            id=str(materialization_id),
+            dataset_id=str(dataset_id),
+            source_snapshot_id=str(source_snapshot_id),
+            source_artifact_id=str(source_artifact_id),
+            source_sha256_hex=source_sha256_hex,
+            derived_artifact_id=None,
+            derived_sha256_hex=None,
+            derived_byte_size=0,
+            connector_version=connector_version,
+            canonical_version=canonical_version,
+            source_format=source_format,
+            config_fingerprint=config_fingerprint,
+            config_json=config_json,
+            schema_fingerprint=None,
+            schema_json=None,
+            provenance_json=None,
+            diagnostics_json=diagnostics_json,
+            row_count=0,
+            column_count=0,
+            status="failed",
+            error_code=error_code,
+            created_at_utc=c_ts,
+            completed_at_utc=done_ts,
+        )
+        session.add(row)
+        try:
+            session.flush()
+        except SQLAlchemyError as exc:
+            raise _translate_flush_error(exc, entity="connector_materialization") from exc

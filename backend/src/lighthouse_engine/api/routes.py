@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from typing import Literal, cast
@@ -12,13 +13,18 @@ from starlette.requests import ClientDisconnect
 
 from lighthouse_engine.api.error_handlers import resolve_request_id
 from lighthouse_engine.api.schemas import (
+    ConnectorDiagnosticSchema,
+    ConnectorInfoResponse,
     ErrorResponse,
     HealthResponse,
     IngestionReceiptResponse,
+    MaterializationReceiptResponse,
+    MaterializeSnapshotRequest,
     MutationTokenResponse,
     ReadinessChecks,
     ReadinessResponse,
     SystemInfoResponse,
+    WorksheetDescriptorSchema,
 )
 from lighthouse_engine.api.security import (
     CUSTOM_REQUEST_HEADER,
@@ -28,12 +34,17 @@ from lighthouse_engine.api.security import (
     verify_token_bootstrap_request,
 )
 from lighthouse_engine.application import describe_foundation
+from lighthouse_engine.application.connectors import (
+    discover_snapshot_connector_info,
+    execute_materialization_async,
+)
 from lighthouse_engine.application.ingestion import (
     IngestionRequestSpec,
     execute_ingestion_from_async_stream,
 )
 from lighthouse_engine.config import OWNED_SUBDIRECTORIES, AppConfig
-from lighthouse_engine.domain.identifiers import DatasetId
+from lighthouse_engine.domain.connectors import ConnectorConfig
+from lighthouse_engine.domain.identifiers import DatasetId, SnapshotId
 from lighthouse_engine.domain.ingestion import (
     parse_and_validate_filename_header,
     parse_optional_dataset_name_header,
@@ -308,5 +319,145 @@ async def ingest_source_dataset(request: Request) -> JSONResponse:
     return JSONResponse(
         status_code=200 if receipt.idempotent_replay else 201,
         content=body,
+        headers={"X-Request-ID": req_id},
+    )
+
+
+@router.get(
+    "/source-snapshots/{snapshot_id}/connector-info",
+    response_model=ConnectorInfoResponse,
+    summary="Inspect safe CSV/XLSX discovery metadata for a verified source snapshot",
+    responses={
+        400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+async def get_snapshot_connector_info(request: Request, snapshot_id: str) -> JSONResponse:
+    """Perform read-only verification and format discovery for an ingested snapshot."""
+    req_id = resolve_request_id(request)
+    config: AppConfig = request.app.state.config
+    session_factory = cast(
+        DbSessionFactory | None,
+        getattr(request.app.state, "session_factory", None),
+    )
+    snap_id = SnapshotId(snapshot_id)
+    discovery = await asyncio.to_thread(
+        discover_snapshot_connector_info,
+        config,
+        session_factory,
+        snapshot_id=snap_id,
+    )
+    payload = ConnectorInfoResponse(
+        snapshot_id=discovery.snapshot_id,
+        dataset_id=discovery.dataset_id,
+        original_filename=discovery.original_filename,
+        source_format=discovery.source_format,
+        connector_version=discovery.connector_version,
+        selection_required=discovery.selection_required,
+        date_system=discovery.date_system,
+        worksheets=[
+            WorksheetDescriptorSchema(
+                index=w.index,
+                name=w.name,
+                state=w.state,
+                is_supported_sheet=w.is_supported_sheet,
+                is_empty=w.is_empty,
+            )
+            for w in discovery.worksheets
+        ],
+        default_config=discovery.default_config,
+        diagnostics=[
+            ConnectorDiagnosticSchema(
+                code=d.code,
+                severity=d.severity,
+                message=d.message,
+                row=d.row,
+                column=d.column,
+                cell_ref=d.cell_ref,
+            )
+            for d in discovery.diagnostics
+        ],
+    ).model_dump(mode="json")
+    return JSONResponse(status_code=200, content=payload, headers={"X-Request-ID": req_id})
+
+
+@router.post(
+    "/source-snapshots/{snapshot_id}/materialize",
+    response_model=MaterializationReceiptResponse,
+    status_code=201,
+    summary="Extract and materialize a verified source snapshot into canonical Parquet",
+    responses={
+        200: {"model": MaterializationReceiptResponse, "description": "Reused healthy result"},
+        201: {"model": MaterializationReceiptResponse, "description": "Newly materialized"},
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        408: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        415: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def materialize_source_snapshot(
+    request: Request,
+    snapshot_id: str,
+    payload: MaterializeSnapshotRequest,
+) -> JSONResponse:
+    """Verify mutation credentials, execute isolated connector worker, and publish Parquet."""
+    config: AppConfig = request.app.state.config
+    expected_token: str = request.app.state.mutation_token
+    verify_mutation_request(request, config, expected_token=expected_token)
+
+    req_id = resolve_request_id(request)
+    snap_id = SnapshotId(snapshot_id)
+    connector_config = ConnectorConfig(
+        source_format=payload.source_format,
+        encoding=payload.encoding,
+        csv_delimiter_mode=payload.csv_delimiter_mode,
+        csv_delimiter=payload.csv_delimiter,
+        has_header=payload.has_header,
+        header_row_index=payload.header_row_index,
+        blank_row_policy=payload.blank_row_policy,
+        xlsx_sheet_name=payload.xlsx_sheet_name,
+        xlsx_table_range=payload.xlsx_table_range,
+        xlsx_formula_policy=payload.xlsx_formula_policy,
+    )
+    session_factory = cast(
+        DbSessionFactory | None,
+        getattr(request.app.state, "session_factory", None),
+    )
+    app_logger: logging.Logger | None = getattr(request.app.state, "logger", None)
+
+    receipt = await execute_materialization_async(
+        config,
+        session_factory,
+        snapshot_id=snap_id,
+        connector_config=connector_config,
+        request_id=req_id,
+        logger=app_logger,
+    )
+    resp = MaterializationReceiptResponse(
+        dataset_id=receipt.dataset_id,
+        source_snapshot_id=receipt.source_snapshot_id,
+        materialization_id=receipt.materialization_id,
+        derived_artifact_id=receipt.derived_artifact_id,
+        connector_version=receipt.connector_version,
+        canonical_version=receipt.canonical_version,
+        config_fingerprint=receipt.config_fingerprint,
+        schema_fingerprint=receipt.schema_fingerprint,
+        row_count=receipt.row_count,
+        column_count=receipt.column_count,
+        canonical_data_format=receipt.canonical_data_format,
+        artifact_sha256_hex=receipt.artifact_sha256_hex,
+        byte_size=receipt.byte_size,
+        warning_summary=receipt.warning_summary,
+        reused=receipt.reused,
+        created_at_utc=receipt.created_at_utc,
+    ).model_dump(mode="json")
+    return JSONResponse(
+        status_code=200 if receipt.reused else 201,
+        content=resp,
         headers={"X-Request-ID": req_id},
     )

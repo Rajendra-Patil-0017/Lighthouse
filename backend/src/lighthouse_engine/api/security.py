@@ -117,7 +117,14 @@ def verify_token_bootstrap_request(request: Request, config: AppConfig) -> None:
     """Protect mutation-token bootstrap against cross-origin reads and ambiguous headers."""
     verify_no_duplicate_headers(
         request,
-        ("origin", "referer", "sec-fetch-site", "x-lighthouse-request", "x-lighthouse-client"),
+        (
+            "origin",
+            "referer",
+            "sec-fetch-site",
+            "sec-fetch-mode",
+            "x-lighthouse-request",
+            "x-lighthouse-client",
+        ),
     )
     _verify_custom_header(request)
     _verify_browser_origin_context(request, config)
@@ -136,6 +143,7 @@ def verify_mutation_request(
             "origin",
             "referer",
             "sec-fetch-site",
+            "sec-fetch-mode",
             "content-type",
             "content-length",
             "content-encoding",

@@ -19,7 +19,8 @@ class ArtifactCategory(StrEnum):
     """Supported and reserved workspace artifact ownership categories."""
 
     SOURCE_SNAPSHOT = "source_snapshot"
-    # Reserved for future phases (Phases 2–5); not implemented as full workflows in Part 1.3
+    CANONICAL_DATASET = "canonical_dataset"
+    # Reserved for future phases (Phases 3–5); not implemented as full workflows in Part 2.2
     PROCESSED_OUTPUT = "processed_output"
     QUARANTINE = "quarantine"
     STAGING = "staging"
@@ -63,6 +64,8 @@ def build_owned_artifact_relative_path(
 
     if category == ArtifactCategory.SOURCE_SNAPSHOT:
         return Path("snapshots") / dataset_id.value / filename
+    if category == ArtifactCategory.CANONICAL_DATASET:
+        return Path("outputs") / dataset_id.value / "canonical" / filename
     if category == ArtifactCategory.ORPHAN:
         return Path("orphan_artifacts") / dataset_id.value / filename
     if category == ArtifactCategory.PREVIEW:

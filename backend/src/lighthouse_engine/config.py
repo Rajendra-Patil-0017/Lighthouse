@@ -76,7 +76,7 @@ class IngestionPolicy:
     max_xlsx_uncompressed_bytes: int = 209_715_200
     max_xlsx_member_uncompressed_bytes: int = 104_857_600
     max_xlsx_central_directory_bytes: int = 1_048_576
-    max_xlsx_compression_ratio: float = 250.0
+    max_xlsx_compression_ratio: float | None = 250.0
     min_ratio_check_bytes: int = 1_048_576
     max_xlsx_validation_seconds: float = 15.0
     max_xlsx_xml_bytes: int = 2_097_152
@@ -130,12 +130,83 @@ class IngestionPolicy:
         for name, fval in (
             ("max_upload_seconds", self.max_upload_seconds),
             ("idle_chunk_seconds", self.idle_chunk_seconds),
-            ("max_xlsx_compression_ratio", self.max_xlsx_compression_ratio),
             ("max_xlsx_validation_seconds", self.max_xlsx_validation_seconds),
         ):
             if isinstance(fval, bool) or float(fval) <= 0.0:
                 raise InvalidConfigurationError(
                     f"IngestionPolicy.{name} must be positive.",
+                    context={"field": name},
+                )
+        if self.max_xlsx_compression_ratio is not None and (
+            isinstance(self.max_xlsx_compression_ratio, bool)
+            or float(self.max_xlsx_compression_ratio) <= 0.0
+        ):
+            raise InvalidConfigurationError(
+                "IngestionPolicy.max_xlsx_compression_ratio must be positive or None.",
+                context={"field": "max_xlsx_compression_ratio"},
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorResourcePolicy:
+    """Validated provisional resource bounds for Part 2.2 CSV and XLSX connectors."""
+
+    max_concurrent_materializations: int = 1
+    worker_deadline_seconds: float = 120.0
+    worker_kill_grace_seconds: float = 2.0
+    max_rows: int = 250_000
+    max_columns: int = 256
+    max_cells: int = 5_000_000
+    max_text_utf8_bytes: int = 262_144
+    max_logical_record_bytes: int = 4_194_304
+    max_parquet_bytes: int = 134_217_728
+    max_worksheets_inspected: int = 128
+    max_shared_strings: int = 2_000_000
+    max_shared_string_table_bytes: int = 67_108_864
+    max_sheet_row_index: int = 250_000
+    max_sheet_col_index: int = 256
+    batch_rows: int = 10_000
+    polars_max_threads: int = 2
+    max_diagnostics: int = 32
+    max_header_bytes: int = 1_024
+    max_worker_output_bytes: int = 524_288
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent_materializations != 1:
+            raise InvalidConfigurationError(
+                "max_concurrent_materializations must remain 1 in local foundation mode."
+            )
+        int_checks = (
+            ("max_rows", self.max_rows, 1),
+            ("max_columns", self.max_columns, 1),
+            ("max_cells", self.max_cells, 1),
+            ("max_text_utf8_bytes", self.max_text_utf8_bytes, 1),
+            ("max_logical_record_bytes", self.max_logical_record_bytes, 64),
+            ("max_parquet_bytes", self.max_parquet_bytes, 1024),
+            ("max_worksheets_inspected", self.max_worksheets_inspected, 1),
+            ("max_shared_strings", self.max_shared_strings, 1),
+            ("max_shared_string_table_bytes", self.max_shared_string_table_bytes, 1024),
+            ("max_sheet_row_index", self.max_sheet_row_index, 1),
+            ("max_sheet_col_index", self.max_sheet_col_index, 1),
+            ("batch_rows", self.batch_rows, 1),
+            ("polars_max_threads", self.polars_max_threads, 1),
+            ("max_diagnostics", self.max_diagnostics, 1),
+            ("max_header_bytes", self.max_header_bytes, 16),
+            ("max_worker_output_bytes", self.max_worker_output_bytes, 1024),
+        )
+        for name, val, min_val in int_checks:
+            if isinstance(val, bool) or not isinstance(val, int) or val < min_val:
+                raise InvalidConfigurationError(
+                    f"ConnectorResourcePolicy.{name} must be >= {min_val}.",
+                    context={"field": name},
+                )
+        for name, fval in (
+            ("worker_deadline_seconds", self.worker_deadline_seconds),
+            ("worker_kill_grace_seconds", self.worker_kill_grace_seconds),
+        ):
+            if isinstance(fval, bool) or float(fval) <= 0.0:
+                raise InvalidConfigurationError(
+                    f"ConnectorResourcePolicy.{name} must be positive.",
                     context={"field": name},
                 )
 
@@ -205,6 +276,7 @@ class AppConfig:
     cors_allowed_origins: tuple[str, ...] = ()
     trusted_origins: tuple[str, ...] = DEFAULT_TRUSTED_ORIGINS
     ingestion_policy: IngestionPolicy = field(default_factory=IngestionPolicy)
+    connector_policy: ConnectorResourcePolicy = field(default_factory=ConnectorResourcePolicy)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace_root, Path):
@@ -253,6 +325,7 @@ class AppConfig:
         cors_allowed_origins: tuple[str, ...] = (),
         trusted_origins: tuple[str, ...] = DEFAULT_TRUSTED_ORIGINS,
         ingestion_policy: IngestionPolicy | None = None,
+        connector_policy: ConnectorResourcePolicy | None = None,
         env: Mapping[str, str] | None = None,
     ) -> AppConfig:
         """Construct configuration from explicit override, LIGHTHOUSE_WORKSPACE, or OS default."""
@@ -277,6 +350,7 @@ class AppConfig:
             cors_allowed_origins=cors_allowed_origins,
             trusted_origins=trusted_origins,
             ingestion_policy=ingestion_policy or IngestionPolicy(),
+            connector_policy=connector_policy or ConnectorResourcePolicy(),
         )
 
     def initialize_workspace(self) -> WorkspaceLayout:

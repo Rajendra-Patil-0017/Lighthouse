@@ -29,9 +29,10 @@ pnpm lint
 pnpm test:run
 pnpm build
 
-# Run portable live proxy smoke test and Chromium verification scripts (uses temp workspaces)
+# Run portable live proxy smoke test, Chromium audit, and live Part 2.1 ingestion verification (uses temp workspaces)
 ..\backend\.venv\Scripts\python.exe scripts\live_proxy_smoke.py
 node scripts\verify_browser.mjs
+node scripts\verify_ingestion_live.mjs
 ```
 
 *(Optional env overrides: `LIGHTHOUSE_BACKEND_PORT`, `LIGHTHOUSE_FRONTEND_PORT`, `LIGHTHOUSE_BACKEND_PYTHON`, `LIGHTHOUSE_BROWSER_EXE`, `LIGHTHOUSE_SCREENSHOT_DIR`. Generated screenshots default to git-ignored `frontend/verification/part-1.4.4/`.)*

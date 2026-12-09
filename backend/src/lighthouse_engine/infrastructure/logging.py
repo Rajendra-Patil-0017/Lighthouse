@@ -47,6 +47,9 @@ CONTROLLED_STAGES: frozenset[str] = frozenset(
         "ingestion",
         "mutation_security",
         "recovery",
+        "connector",
+        "materialization",
+        "worker",
     }
 )
 CONTROLLED_STATUSES: frozenset[str] = frozenset(
@@ -62,6 +65,10 @@ CONTROLLED_STATUSES: frozenset[str] = frozenset(
         "replayed",
         "reconciled",
         "busy",
+        "discovered",
+        "materialized",
+        "reused",
+        "timed_out",
     }
 )
 CONTROLLED_FORMATS: frozenset[str] = frozenset({"csv", "xlsx", "parquet", "json"})
@@ -85,6 +92,7 @@ CONTROLLED_ERROR_CODES: frozenset[str] = frozenset(
         "HTTP_422",
         "HTTP_503",
         "HTTP_507",
+        "HTTP_500",
     }
 )
 

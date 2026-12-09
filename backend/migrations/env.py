@@ -53,6 +53,11 @@ def run_migrations_online() -> None:
     engine = create_sqlite_engine(db_path)
     try:
         with engine.connect() as connection:
+            # Disable FK checks directly on DBAPI connection outside SQLAlchemy autobegin
+            # so SQLite batch table rebuilds succeed without suppressing Alembic's commit.
+            dbapi_conn = connection.connection.dbapi_connection
+            if dbapi_conn is not None:
+                dbapi_conn.execute("PRAGMA foreign_keys = OFF")
             context.configure(
                 connection=connection,
                 target_metadata=target_metadata,
@@ -60,6 +65,13 @@ def run_migrations_online() -> None:
             )
             with context.begin_transaction():
                 context.run_migrations()
+            if dbapi_conn is not None:
+                dbapi_conn.execute("PRAGMA foreign_keys = ON")
+                fk_issues = dbapi_conn.execute("PRAGMA foreign_key_check").fetchall()
+                if fk_issues:
+                    raise RuntimeError(
+                        f"SQLite foreign_key_check failed after migration: {fk_issues}"
+                    )
     finally:
         dispose_engine(engine)
 

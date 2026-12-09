@@ -95,3 +95,10 @@ class IngestionId(_OpaqueId):
     """Opaque validated source ingestion operation identifier."""
 
     _kind: str = "ingestion"
+
+
+@dataclass(frozen=True, slots=True)
+class MaterializationId(_OpaqueId):
+    """Opaque validated connector materialization identifier."""
+
+    _kind: str = "materialization"

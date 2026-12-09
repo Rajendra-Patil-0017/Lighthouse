@@ -1,6 +1,6 @@
-# Lighthouse Persistence & Artifact Storage Foundation (`Part 1.3` + `Part 2.1`)
+# Lighthouse Persistence & Artifact Storage Foundation (`Part 1.3` + `Parts 2.1–2.2`)
 
-> **Scope notice:** Parts 1.3 and 2.1 establish the production SQLite engine, Alembic migrations (`6e11cee40bf5` -> `2a4f9d7c1b08`), relational metadata models (`datasets`, `artifacts`, `source_snapshots`, `ingestion_records`), workspace artifact storage containment, bounded SHA-256 integrity utilities, exclusive staging/atomic snapshot publication (`os.link` with `O_CREAT | O_EXCL` fallback), and startup/idempotent crash reconciliation. CSV/Excel parsing (`Part 2.2`), previews (`Part 2.3`), deletion (`Part 2.4`), profiling, pipelines, quarantine, and upload UI (`Phase 3+`) remain **not implemented**.
+> **Scope notice:** Parts 1.3 and 2.1–2.2 establish the production SQLite engine, Alembic migrations (`6e11cee40bf5` -> `2a4f9d7c1b08` -> `8b3c1e9f4a12`), relational metadata models (`datasets`, `artifacts`, `source_snapshots`, `ingestion_records`, `connector_materializations`), workspace artifact storage containment, bounded SHA-256 integrity utilities, exclusive staging/atomic publication (`os.link` with `O_CREAT | O_EXCL` fallback) for raw snapshots and derived `CANONICAL_DATASET` Zstd Parquet artifacts, and startup/idempotent crash reconciliation. Previews (`Part 2.3`), deletion (`Part 2.4`), profiling, pipelines, quarantine, and upload UI (`Phase 3+`) remain **not implemented**.
 
 ## 1. Metadata vs. Artifact Division
 
@@ -30,7 +30,7 @@ flowchart LR
 
 ## 3. Alembic Migration Strategy
 
-- **Configuration**: `backend/alembic.ini` (`script_location = migrations`, `prepend_sys_path = src`, `path_separator = os`), `backend/migrations/env.py`, `backend/migrations/script.py.mako`, initial revision `6e11cee40bf5` (`initial_metadata_schema`), and head revision `2a4f9d7c1b08` (`add_ingestion_records`, adding `ingestion_records` with `UNIQUE(idempotency_key)` and composite FK `(artifact_id, dataset_id)` referencing `artifacts(id, dataset_id)`). See [SECURE_INGESTION.md](SECURE_INGESTION.md).
+- **Configuration**: `backend/alembic.ini` (`script_location = migrations`, `prepend_sys_path = src`, `path_separator = os`), `backend/migrations/env.py` (toggling `PRAGMA foreign_keys = OFF` outside SQLAlchemy autobegin for SQLite batch rebuilds + post-migration `PRAGMA foreign_key_check`), `backend/migrations/script.py.mako`, revisions `6e11cee40bf5` (`initial_metadata_schema`), `2a4f9d7c1b08` (`add_ingestion_records`), and head revision `8b3c1e9f4a12` (`add_connector_materializations`, adding `connector_materializations`, `CANONICAL_DATASET` artifact category, and partial unique index `uq_materializations_succeeded_identity`). See [SECURE_INGESTION.md](SECURE_INGESTION.md) and [DATA_CONNECTORS.md](DATA_CONNECTORS.md).
 - **Startup policy** (`upgrade_database_to_head` / `initialize_database`):
   - Empty / nonexistent database or cleanly downgraded empty `alembic_version` upgrades deterministically to `head`.
   - Unknown tables without `alembic_version`, or an `alembic_version` row not matching any known revision, raise `DataIntegrityError` immediately without dropping, overwriting, or resetting the existing SQLite file.
@@ -85,7 +85,7 @@ erDiagram
 ## 6. Artifact Path Containment, Exclusive Writes & SHA-256 Integrity
 
 - **Portable opaque paths**: `build_owned_artifact_relative_path()` builds relative paths exclusively from validated opaque IDs and validated lowercase extensions—user-supplied display names or filenames are never used as filesystem paths.
-- **Reserved categories**: `SOURCE_SNAPSHOT` (`snapshots/<dataset_id>/...`), plus reserved future categories (`PROCESSED_OUTPUT`, `QUARANTINE`, `STAGING`, `ORPHAN`, `PREVIEW`) in `RESERVED_FUTURE_CATEGORIES`.
+- **Active categories**: `SOURCE_SNAPSHOT` (`snapshots/<dataset_id>/<artifact_id>.<ext>`) and `CANONICAL_DATASET` (`outputs/<dataset_id>/canonical/<artifact_id>.parquet`), plus reserved future categories (`PROCESSED_OUTPUT`, `QUARANTINE`, `STAGING`, `ORPHAN`, `PREVIEW`) in `RESERVED_FUTURE_CATEGORIES`.
 - **Containment & Windows case safety**: `resolve_owned_artifact_path()` validates containment via `resolve_contained_path()` and checks existing workspace entries pre-resolution (`_assert_no_case_collision`) to prevent NTFS/APFS case-insensitive collisions (e.g., `ds_Case` vs. `ds_case`).
 - **Atomic no-overwrite writes**: `write_exclusive_artifact_bytes()` opens new files with `os.O_CREAT | os.O_EXCL | os.O_WRONLY` (`os.O_BINARY` when present) and `os.fsync(fd)`, raising `StateConflictError` on any existing path without clobbering.
 - **Bounded SHA-256 integrity**: `compute_file_integrity()` reads files in fixed `65536`-byte chunks (never loading large files into RAM), and `verify_file_integrity()` returns explicit `IntegrityStatus` states (`VALID`, `MISSING`, `SIZE_MISMATCH`, `CHECKSUM_MISMATCH`, `INACCESSIBLE`).
@@ -93,4 +93,5 @@ erDiagram
 ## 7. Known Boundaries & Deferred Capabilities
 
 - **Windows/macOS TOCTOU & POSIX lock note**: Exclusive `O_CREAT | O_EXCL` prevents file clobbering, and `WAL` + `busy_timeout` handles bounded single-host concurrency, while unprivileged Windows sandboxes cannot run OS symlink/junction integration tests.
-- **Deferred to Phases 2.2–5**: CSV/Excel streaming parsers, Parquet publication staging (`os.replace`), dataset preview/listing, pipeline versioning tables, execution lifecycle state tables, recovery approvals, quarantine records, and dataset deletion workflows (`Part 2.1` raw snapshot staging and startup crash reconciliation are documented in [SECURE_INGESTION.md](SECURE_INGESTION.md)).
+- **Scope distinction (`Parts 2.1–2.2`)**: Level 1 readiness presence checks (`inspect_committed_snapshot_presence` verifying both source snapshot and derived `CANONICAL_DATASET` artifact parity, symlink/junction exclusion, and byte size) are intentionally separated from Level 2 controlled snapshot access (`open_verified_source_snapshot` hashing over one kept-open file descriptor without close/reopen TOCTOU).
+- **Deferred to Phases 2.3–5**: Dataset preview/listing, dataset deletion (`Part 2.4`), pipeline versioning tables, execution lifecycle state tables, recovery approvals, and quarantine records (`Part 2.1` raw ingestion and `Part 2.2` derived Parquet materialization are documented in [SECURE_INGESTION.md](SECURE_INGESTION.md) and [DATA_CONNECTORS.md](DATA_CONNECTORS.md)).

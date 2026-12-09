@@ -54,9 +54,9 @@ def test_static_import_boundaries() -> None:
         "lighthouse_lab",
         "experiments",
         "scripts",
-        "polars",
         "duckdb",
     }
+    connectors_only = {"polars"}
     transport_only = {"fastapi", "pydantic", "starlette", "uvicorn"}
     database_only = {"sqlalchemy", "alembic"}
     forbidden_in_domain = {
@@ -86,6 +86,10 @@ def test_static_import_boundaries() -> None:
         for mod in imported:
             top = mod.split(".", 1)[0]
             assert top not in forbidden_everywhere, f"{rel} imports forbidden {mod}"
+            if not rel.startswith("infrastructure/connectors/"):
+                assert top not in connectors_only, (
+                    f"Non-connector module {rel} must not import {mod}"
+                )
             if not rel.startswith("api/"):
                 assert top not in transport_only, f"Non-API module {rel} must not import {mod}"
             if not rel.startswith("infrastructure/database/"):

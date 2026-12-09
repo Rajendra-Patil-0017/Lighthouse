@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import threading
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal
@@ -16,6 +17,7 @@ from lighthouse_engine.domain.ingestion import (
     compute_ingestion_fingerprint,
 )
 from lighthouse_engine.errors import (
+    DataIntegrityError,
     EmptyUploadError,
     IdempotencyConflictError,
     PayloadTooLargeError,
@@ -25,6 +27,7 @@ from lighthouse_engine.errors import (
 from lighthouse_engine.infrastructure.database import (
     DbSessionFactory,
     commit_ingestion_bundle_tx,
+    lookup_committed_artifact_tx,
     lookup_ingestion_and_dataset_tx,
 )
 from lighthouse_engine.infrastructure.logging import log_event
@@ -37,6 +40,10 @@ from lighthouse_engine.infrastructure.storage.ingestion_store import (
     StagedIngestionWriter,
     WorkspaceIngestionLock,
     check_disk_headroom,
+)
+from lighthouse_engine.infrastructure.storage.integrity import (
+    IntegrityStatus,
+    verify_file_integrity,
 )
 
 FAILURE_BOUNDARIES: tuple[str, ...] = (
@@ -264,19 +271,38 @@ async def execute_ingestion_from_async_stream(
         sha256_hex, byte_size = await asyncio.to_thread(stage.close_and_sync_stage)
         _trigger_fault(fault_hook, "after_staging_before_validation")
 
-        return await asyncio.to_thread(
-            _validate_finalize_and_commit,
-            config=config,
-            session_factory=session_factory,
-            spec=spec,
-            operation_id=operation_id,
-            stage=stage,
-            sha256_hex=sha256_hex,
-            byte_size=byte_size,
-            logger=logger,
-            fault_hook=fault_hook,
-        )
-    except Exception:
+        cancel_event = threading.Event()
+        worker_done = threading.Event()
+
+        def _run_worker() -> IngestionReceipt:
+            try:
+                return _validate_finalize_and_commit(
+                    config=config,
+                    session_factory=session_factory,
+                    spec=spec,
+                    operation_id=operation_id,
+                    stage=stage,
+                    sha256_hex=sha256_hex,
+                    byte_size=byte_size,
+                    logger=logger,
+                    fault_hook=fault_hook,
+                    cancel_event=cancel_event,
+                )
+            finally:
+                worker_done.set()
+
+        try:
+            return await asyncio.to_thread(_run_worker)
+        except BaseException:
+            # Signal cooperative stop and ensure the OS thread finishes before cleanup/unlock.
+            cancel_event.set()
+            while not worker_done.is_set():
+                try:
+                    await asyncio.to_thread(worker_done.wait, 0.25)
+                except BaseException:
+                    worker_done.wait()
+            raise
+    except BaseException:
         if stage is not None:
             await asyncio.to_thread(stage.rollback_uncommitted_files)
         raise
@@ -295,6 +321,7 @@ def _validate_finalize_and_commit(
     byte_size: int,
     logger: logging.Logger | None,
     fault_hook: Callable[[str], None] | None,
+    cancel_event: threading.Event | None = None,
 ) -> IngestionReceipt:
     if stage.staged_file_abs is None:
         raise ServiceUnavailableError("Staged payload path is missing.")
@@ -322,6 +349,26 @@ def _validate_finalize_and_commit(
         if existing.request_fingerprint != fingerprint:
             raise IdempotencyConflictError(
                 "Idempotency-Key was already used for a different ingestion request."
+            )
+        committed_art = lookup_committed_artifact_tx(session_factory, existing.artifact_id)
+        if (
+            committed_art is None
+            or committed_art.sha256_hex != existing.sha256_hex
+            or committed_art.byte_size != existing.byte_size
+        ):
+            raise DataIntegrityError(
+                "Committed artifact metadata for this idempotency key is missing or inconsistent."
+            )
+        integrity = verify_file_integrity(
+            config.layout.root,
+            committed_art.relative_path,
+            expected_sha256=existing.sha256_hex,
+            expected_byte_size=existing.byte_size,
+        )
+        if integrity.status != IntegrityStatus.VALID:
+            raise DataIntegrityError(
+                "Committed source snapshot artifact failed integrity verification on replay.",
+                context={"entity_type": "artifact"},
             )
         stage.rollback_uncommitted_files()
         if logger is not None:
@@ -363,6 +410,7 @@ def _validate_finalize_and_commit(
         stage.staged_file_abs,
         source_format=spec.validated_file.source_format,
         policy=config.ingestion_policy,
+        cancel_event=cancel_event,
     )
     _trigger_fault(fault_hook, "after_validation_before_finalization")
 
@@ -386,26 +434,39 @@ def _validate_finalize_and_commit(
     ).as_posix()
 
     now_utc = dt.datetime.now(dt.UTC)
-    committed_name = commit_ingestion_bundle_tx(
-        session_factory,
-        operation_id=operation_id,
-        idempotency_key=spec.idempotency_key,
-        request_fingerprint=fingerprint,
-        operation_scope=operation_scope,
-        create_new_dataset=(spec.target_dataset_id is None),
-        dataset_id=dataset_id,
-        dataset_name=spec.dataset_name,
-        snapshot_id=snapshot_id,
-        artifact_id=artifact_id,
-        artifact_category=str(ArtifactCategory.SOURCE_SNAPSHOT),
-        artifact_relative_path=final_rel,
-        original_filename=spec.validated_file.original_filename,
-        source_format=spec.validated_file.source_format,
-        sha256_hex=sha256_hex,
-        byte_size=byte_size,
-        now_utc=now_utc,
-        before_commit_hook=fault_hook,
-    )
+    committed_name: str
+    try:
+        committed_name = commit_ingestion_bundle_tx(
+            session_factory,
+            operation_id=operation_id,
+            idempotency_key=spec.idempotency_key,
+            request_fingerprint=fingerprint,
+            operation_scope=operation_scope,
+            create_new_dataset=(spec.target_dataset_id is None),
+            dataset_id=dataset_id,
+            dataset_name=spec.dataset_name,
+            snapshot_id=snapshot_id,
+            artifact_id=artifact_id,
+            artifact_category=str(ArtifactCategory.SOURCE_SNAPSHOT),
+            artifact_relative_path=final_rel,
+            original_filename=spec.validated_file.original_filename,
+            source_format=spec.validated_file.source_format,
+            sha256_hex=sha256_hex,
+            byte_size=byte_size,
+            now_utc=now_utc,
+            before_commit_hook=fault_hook,
+        )
+    except Exception:
+        # Verify committed state using a fresh DB session before ever deleting finalized files.
+        try:
+            verified = lookup_committed_artifact_tx(session_factory, artifact_id)
+        except Exception:  # noqa: BLE001
+            stage.preserve_artifact_on_ambiguous_commit = True
+        else:
+            if verified is not None:
+                stage.sqlite_committed = True
+                stage.cleanup_after_commit()
+        raise
 
     stage.sqlite_committed = True
     _trigger_fault(fault_hook, "after_commit_before_cleanup")

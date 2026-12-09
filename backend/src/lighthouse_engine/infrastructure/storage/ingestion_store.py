@@ -9,24 +9,38 @@ import os
 import shutil
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, BinaryIO
 
 from lighthouse_engine.config import AppConfig, IngestionPolicy, WorkspaceLayout
-from lighthouse_engine.domain.identifiers import ArtifactId, DatasetId, IngestionId, SnapshotId
+from lighthouse_engine.domain.identifiers import (
+    ArtifactId,
+    DatasetId,
+    IngestionId,
+    MaterializationId,
+    SnapshotId,
+)
 from lighthouse_engine.errors import (
+    DataIntegrityError,
     IdempotencyConflictError,
     IngestionBusyError,
     InsufficientStorageError,
     PayloadTooLargeError,
+    ResourceNotFoundError,
     StateConflictError,
     StorageWriteFailedError,
 )
 from lighthouse_engine.infrastructure.database import (
     DbSessionFactory,
+    list_committed_canonical_artifacts_tx,
+    list_committed_materializations_with_artifacts_tx,
     list_committed_snapshot_artifacts_tx,
+    list_committed_snapshots_with_artifacts_tx,
     lookup_committed_artifact_tx,
+    lookup_committed_snapshot_bundle_tx,
 )
 from lighthouse_engine.infrastructure.paths import ensure_safe_relative_path, resolve_contained_path
 from lighthouse_engine.infrastructure.storage.artifacts import (
@@ -36,6 +50,7 @@ from lighthouse_engine.infrastructure.storage.artifacts import (
 )
 from lighthouse_engine.infrastructure.storage.integrity import (
     IntegrityStatus,
+    open_verified_file_handle,
     verify_file_integrity,
 )
 
@@ -297,6 +312,7 @@ class StagedIngestionWriter:
         self.sha256_hex: str | None = None
         self._headroom_check_accumulator = 0
         self.sqlite_committed = False
+        self.preserve_artifact_on_ambiguous_commit = False
 
     def open_staging(self) -> Path:
         """Reserve staging/ingest_<op>/ and open payload file with O_CREAT|O_EXCL."""
@@ -448,85 +464,16 @@ class StagedIngestionWriter:
         if self.staged_file_abs is None or self.final_file_rel is None or self.sha256_hex is None:
             raise StorageWriteFailedError("Staging session is incomplete before finalization.")
 
-        final_target = resolve_owned_artifact_path(self.layout, self.final_file_rel)
-        final_target.parent.mkdir(parents=True, exist_ok=True)
-        final_target = resolve_owned_artifact_path(self.layout, self.final_file_rel)
-
-        # Try zero-copy hardlink first (never overwrites existing targets); fall back cleanly to
-        # O_CREAT|O_EXCL bounded copy when hardlinks are OS/policy restricted or cross-device.
-        linked = False
-        try:
-            os.link(self.staged_file_abs, final_target)
-            linked = True
-            self.final_file_abs = final_target
-        except FileExistsError as exc:
-            raise StateConflictError(
-                "Destination snapshot artifact already exists; refusing to overwrite.",
-                context={"entity_type": "artifact"},
-            ) from exc
-        except OSError as exc:
-            if exc.errno not in {errno.EXDEV, errno.EACCES, errno.EPERM}:
-                raise StorageWriteFailedError(
-                    "Failed placing source snapshot artifact.",
-                    internal_detail=type(exc).__name__,
-                ) from exc
-
-        if not linked:
-            check_disk_headroom(
-                final_target.parent,
-                required_additional_bytes=self.byte_size,
-                policy=self.policy,
-            )
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-            try:
-                dst_fd = os.open(final_target, flags, 0o600)
-            except FileExistsError as exc:
-                raise StateConflictError(
-                    "Destination snapshot artifact already exists; refusing to overwrite.",
-                    context={"entity_type": "artifact"},
-                ) from exc
-            except OSError as exc:
-                raise StorageWriteFailedError(
-                    "Failed reserving destination snapshot artifact.",
-                    internal_detail=type(exc).__name__,
-                ) from exc
-
-            self.final_file_abs = final_target
-            try:
-                with self.staged_file_abs.open("rb") as src:
-                    while True:
-                        chunk = src.read(self.policy.stream_chunk_bytes)
-                        if not chunk:
-                            break
-                        _write_all_fd(dst_fd, chunk)
-                os.fsync(dst_fd)
-            except OSError as exc:
-                if exc.errno == errno.ENOSPC:
-                    raise InsufficientStorageError(
-                        "Workspace storage ran out of space while finalizing snapshot."
-                    ) from exc
-                raise StorageWriteFailedError(
-                    "Failed writing destination snapshot artifact.",
-                    internal_detail=type(exc).__name__,
-                ) from exc
-            finally:
-                os.close(dst_fd)
-
-        _fsync_directory_best_effort(final_target.parent)
-
-        verification = verify_file_integrity(
-            self.layout.root,
-            self.final_file_rel,
-            expected_sha256=self.sha256_hex,
-            expected_byte_size=self.byte_size,
+        final_target = publish_staged_file_exclusively(
+            layout=self.layout,
+            staged_file_abs=self.staged_file_abs,
+            final_rel=self.final_file_rel,
+            byte_size=self.byte_size,
+            sha256_hex=self.sha256_hex,
+            policy=self.policy,
+            on_target_reserved=lambda p: setattr(self, "final_file_abs", p),
         )
-        if verification.status != IntegrityStatus.VALID:
-            raise StorageWriteFailedError(
-                "Finalized snapshot artifact failed post-write integrity verification.",
-                internal_detail=str(verification.status),
-            )
+        self.final_file_abs = final_target
         return final_target
 
     def cleanup_after_commit(self) -> None:
@@ -541,8 +488,8 @@ class StagedIngestionWriter:
             shutil.rmtree(self.staging_dir_abs, ignore_errors=True)
 
     def rollback_uncommitted_files(self) -> None:
-        """Clean staged payload and any uncommitted final artifact created by this operation."""
-        if self.sqlite_committed:
+        """Clean staged payload and uncommitted final artifact unless commit is uncertain."""
+        if self.sqlite_committed or self.preserve_artifact_on_ambiguous_commit:
             return
         if self._fd is not None:
             try:
@@ -550,6 +497,314 @@ class StagedIngestionWriter:
             except OSError:
                 pass
             self._fd = None
+        if self.final_file_abs is not None and self.final_file_abs.exists():
+            try:
+                self.final_file_abs.unlink()
+            except OSError:
+                pass
+        if self.staging_dir_abs is not None and self.staging_dir_abs.exists():
+            shutil.rmtree(self.staging_dir_abs, ignore_errors=True)
+
+
+def publish_staged_file_exclusively(
+    *,
+    layout: WorkspaceLayout,
+    staged_file_abs: Path,
+    final_rel: Path,
+    byte_size: int,
+    sha256_hex: str,
+    policy: IngestionPolicy,
+    on_target_reserved: Any | None = None,
+) -> Path:
+    """Place staged artifact at final_rel without overwrite via link or O_EXCL copy."""
+    final_target = resolve_owned_artifact_path(layout, final_rel)
+    final_target.parent.mkdir(parents=True, exist_ok=True)
+    final_target = resolve_owned_artifact_path(layout, final_rel)
+
+    linked = False
+    try:
+        os.link(staged_file_abs, final_target)
+        linked = True
+        if callable(on_target_reserved):
+            on_target_reserved(final_target)
+    except FileExistsError as exc:
+        raise StateConflictError(
+            "Destination artifact already exists; refusing to overwrite.",
+            context={"entity_type": "artifact"},
+        ) from exc
+    except OSError as exc:
+        if exc.errno not in {errno.EXDEV, errno.EACCES, errno.EPERM}:
+            raise StorageWriteFailedError(
+                "Failed placing staged artifact.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+
+    if not linked:
+        check_disk_headroom(
+            final_target.parent,
+            required_additional_bytes=byte_size,
+            policy=policy,
+        )
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        try:
+            dst_fd = os.open(final_target, flags, 0o600)
+        except FileExistsError as exc:
+            raise StateConflictError(
+                "Destination artifact already exists; refusing to overwrite.",
+                context={"entity_type": "artifact"},
+            ) from exc
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Failed reserving destination artifact.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+
+        if callable(on_target_reserved):
+            on_target_reserved(final_target)
+        copy_ok = False
+        try:
+            with staged_file_abs.open("rb") as src:
+                while True:
+                    chunk = src.read(policy.stream_chunk_bytes)
+                    if not chunk:
+                        break
+                    _write_all_fd(dst_fd, chunk)
+            os.fsync(dst_fd)
+            copy_ok = True
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                raise InsufficientStorageError(
+                    "Workspace storage ran out of space while finalizing artifact."
+                ) from exc
+            raise StorageWriteFailedError(
+                "Failed writing destination artifact.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        finally:
+            os.close(dst_fd)
+            if not copy_ok and final_target.exists():
+                try:
+                    final_target.unlink()
+                except OSError:
+                    pass
+
+    _fsync_directory_best_effort(final_target.parent)
+
+    verification = verify_file_integrity(
+        layout.root,
+        final_rel,
+        expected_sha256=sha256_hex,
+        expected_byte_size=byte_size,
+    )
+    if verification.status != IntegrityStatus.VALID:
+        if final_target.exists():
+            try:
+                final_target.unlink()
+            except OSError:
+                pass
+        raise StorageWriteFailedError(
+            "Finalized artifact failed post-write integrity verification.",
+            internal_detail=str(verification.status),
+        )
+    return final_target
+
+
+class StagedMaterializationWorkspace:
+    """Exclusive staging workspace for verified source handoff and derived Parquet output."""
+
+    def __init__(
+        self,
+        layout: WorkspaceLayout,
+        *,
+        materialization_id: MaterializationId,
+        source_format: str,
+        policy: IngestionPolicy,
+    ) -> None:
+        self.layout = layout
+        self.materialization_id = materialization_id
+        self.source_format = source_format
+        self.policy = policy
+        self.staging_dir_rel = ensure_safe_relative_path(f"staging/{materialization_id.value}")
+        self.input_rel = ensure_safe_relative_path(
+            f"staging/{materialization_id.value}/input.{source_format}"
+        )
+        self.output_parquet_rel = ensure_safe_relative_path(
+            f"staging/{materialization_id.value}/canonical.parquet"
+        )
+        self.manifest_rel = ensure_safe_relative_path(
+            f"staging/{materialization_id.value}/{MANIFEST_FILENAME}"
+        )
+        self.staging_dir_abs: Path | None = None
+        self.input_abs: Path | None = None
+        self.output_parquet_abs: Path | None = None
+        self.final_file_rel: Path | None = None
+        self.final_file_abs: Path | None = None
+        self.derived_sha256_hex: str | None = None
+        self.derived_byte_size: int = 0
+        self.sqlite_committed = False
+        self.preserve_artifact_on_ambiguous_commit = False
+
+    def open_staging(self) -> Path:
+        self.layout.staging_dir.mkdir(parents=True, exist_ok=True)
+        stage_dir = resolve_owned_artifact_path(self.layout, self.staging_dir_rel)
+        try:
+            stage_dir.mkdir(parents=False, exist_ok=False)
+        except FileExistsError as exc:
+            raise StateConflictError(
+                "Materialization staging directory already exists.",
+                context={"entity_type": "staging"},
+            ) from exc
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not reserve materialization staging directory.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        self.staging_dir_abs = stage_dir
+        self.input_abs = resolve_owned_artifact_path(self.layout, self.input_rel)
+        self.output_parquet_abs = resolve_owned_artifact_path(self.layout, self.output_parquet_rel)
+        return stage_dir
+
+    def prepare_verified_input_copy(
+        self,
+        source_handle: BinaryIO,
+        *,
+        expected_sha256: str,
+        expected_byte_size: int,
+    ) -> Path:
+        """Stream an already-verified open source handle into worker staging & re-verify hash."""
+        if self.staging_dir_abs is None or self.input_abs is None:
+            raise StorageWriteFailedError("Materialization staging is not open.")
+
+        check_disk_headroom(
+            self.staging_dir_abs,
+            required_additional_bytes=expected_byte_size,
+            policy=self.policy,
+        )
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        try:
+            fd = os.open(self.input_abs, flags, 0o600)
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not create worker input copy in staging.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+
+        digest = hashlib.sha256()
+        written = 0
+        try:
+            while True:
+                chunk = source_handle.read(self.policy.stream_chunk_bytes)
+                if not chunk:
+                    break
+                _write_all_fd(fd, chunk)
+                digest.update(chunk)
+                written += len(chunk)
+            os.fsync(fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                raise InsufficientStorageError(
+                    "Workspace storage ran out of space preparing worker input."
+                ) from exc
+            raise StorageWriteFailedError(
+                "Failed writing verified worker input copy.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        finally:
+            os.close(fd)
+
+        if written != expected_byte_size or digest.hexdigest() != expected_sha256:
+            raise DataIntegrityError(
+                "Source bytes changed during verified worker input preparation.",
+                context={"entity_type": "source_snapshot"},
+            )
+        return self.input_abs
+
+    def write_ownership_manifest(
+        self,
+        *,
+        dataset_id: DatasetId,
+        source_snapshot_id: SnapshotId,
+        derived_artifact_id: ArtifactId,
+        derived_sha256_hex: str,
+        derived_byte_size: int,
+    ) -> Path:
+        if self.output_parquet_abs is None:
+            raise StorageWriteFailedError("Materialization workspace is not open.")
+        final_rel = build_owned_artifact_relative_path(
+            ArtifactCategory.CANONICAL_DATASET,
+            dataset_id=dataset_id,
+            artifact_id=derived_artifact_id,
+            extension="parquet",
+        )
+        self.final_file_rel = final_rel
+        self.derived_sha256_hex = derived_sha256_hex
+        self.derived_byte_size = derived_byte_size
+
+        manifest_abs = resolve_owned_artifact_path(self.layout, self.manifest_rel)
+        payload = json.dumps(
+            {
+                "operation_type": "materialization",
+                "materialization_id": self.materialization_id.value,
+                "dataset_id": dataset_id.value,
+                "source_snapshot_id": source_snapshot_id.value,
+                "derived_artifact_id": derived_artifact_id.value,
+                "final_relpath": final_rel.as_posix(),
+                "sha256_hex": derived_sha256_hex,
+                "byte_size": derived_byte_size,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        try:
+            fd = os.open(manifest_abs, flags, 0o600)
+            try:
+                _write_all_fd(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not write materialization ownership manifest.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        return manifest_abs
+
+    def finalize_derived_parquet(self) -> Path:
+        if (
+            self.output_parquet_abs is None
+            or self.final_file_rel is None
+            or self.derived_sha256_hex is None
+        ):
+            raise StorageWriteFailedError(
+                "Derived Parquet staging is incomplete before publication."
+            )
+        final_target = publish_staged_file_exclusively(
+            layout=self.layout,
+            staged_file_abs=self.output_parquet_abs,
+            final_rel=self.final_file_rel,
+            byte_size=self.derived_byte_size,
+            sha256_hex=self.derived_sha256_hex,
+            policy=self.policy,
+            on_target_reserved=lambda p: setattr(self, "final_file_abs", p),
+        )
+        self.final_file_abs = final_target
+        return final_target
+
+    def cleanup_after_commit(self) -> None:
+        if self.staging_dir_abs is not None and self.staging_dir_abs.exists():
+            shutil.rmtree(self.staging_dir_abs, ignore_errors=True)
+
+    def rollback_uncommitted_files(self) -> None:
+        if self.sqlite_committed or self.preserve_artifact_on_ambiguous_commit:
+            return
         if self.final_file_abs is not None and self.final_file_abs.exists():
             try:
                 self.final_file_abs.unlink()
@@ -572,6 +827,20 @@ class ReconciliationReport:
     @property
     def storage_healthy(self) -> bool:
         return not self.integrity_failures
+
+
+def _is_worker_lock_active(worker_lock_path: Path) -> bool:
+    """Return True if an OS process currently holds the byte-0 advisory lock on .worker.lock."""
+    if not worker_lock_path.is_file() or worker_lock_path.is_symlink():
+        return False
+    try:
+        with worker_lock_path.open("r+b", buffering=0) as handle:
+            if not _os_try_lock(handle):
+                return True
+            _os_unlock(handle)
+            return False
+    except OSError:
+        return True
 
 
 def _parse_manifest_safely(manifest_path: Path) -> dict[str, Any] | None:
@@ -624,16 +893,22 @@ def reconcile_workspace_ingestion(
 
     try:
         for entry in sorted(layout.staging_dir.iterdir(), key=lambda p: p.name):
-            if not entry.is_dir() or not entry.name.startswith("ingest_"):
+            if not entry.is_dir() or not (
+                entry.name.startswith("ingest_") or entry.name.startswith("mat_")
+            ):
                 continue
             if entry.is_symlink() or entry.is_junction():
+                continue
+
+            if _is_worker_lock_active(entry / ".worker.lock"):
+                integrity_failures.append(f"active_worker:{entry.name}")
                 continue
 
             manifest_path = entry / MANIFEST_FILENAME
             manifest = _parse_manifest_safely(manifest_path) if manifest_path.is_file() else None
 
             if manifest is not None and session_factory is not None:
-                art_id_raw = manifest.get("artifact_id")
+                art_id_raw = manifest.get("artifact_id") or manifest.get("derived_artifact_id")
                 final_rel_raw = manifest.get("final_relpath")
                 if isinstance(art_id_raw, str) and isinstance(final_rel_raw, str):
                     committed = lookup_committed_artifact_tx(
@@ -668,9 +943,11 @@ def reconcile_workspace_ingestion(
             shutil.rmtree(entry, ignore_errors=True)
             cleaned_staging += 1
 
-        # Verify committed source snapshots on disk without modifying/deleting evidence
+        # Verify committed source snapshots and derived canonical artifacts cleanly
         if session_factory is not None:
-            committed_artifacts = list_committed_snapshot_artifacts_tx(session_factory)
+            committed_artifacts = list_committed_snapshot_artifacts_tx(
+                session_factory
+            ) + list_committed_canonical_artifacts_tx(session_factory)
             for art in committed_artifacts:
                 if art.id.value in integrity_failures:
                     continue
@@ -694,18 +971,121 @@ def reconcile_workspace_ingestion(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class VerifiedSourceSnapshot:
+    """Integrity-verified open binary stream and metadata boundary for Part 2.2 connectors."""
+
+    dataset_id: DatasetId
+    snapshot_id: SnapshotId
+    artifact_id: ArtifactId
+    source_format: str
+    original_filename: str
+    sha256_hex: str
+    byte_size: int
+    handle: BinaryIO
+
+
+@contextmanager
+def open_verified_source_snapshot(
+    config: AppConfig,
+    session_factory: DbSessionFactory | None,
+    *,
+    dataset_id: DatasetId,
+    snapshot_id: SnapshotId,
+) -> Iterator[VerifiedSourceSnapshot]:
+    """Verify ownership, metadata parity, containment, and SHA-256 over one open handle."""
+    if session_factory is None:
+        raise DataIntegrityError("Metadata database is unavailable for snapshot verification.")
+
+    ds, snap, art = lookup_committed_snapshot_bundle_tx(
+        session_factory,
+        dataset_id=dataset_id,
+        snapshot_id=snapshot_id,
+    )
+    if ds is None or snap is None or art is None:
+        raise ResourceNotFoundError(
+            "Requested source snapshot or backing artifact was not found.",
+            context={"entity_type": "source_snapshot"},
+        )
+    if snap.dataset_id != dataset_id or art.dataset_id != dataset_id:
+        raise DataIntegrityError(
+            "Snapshot or artifact ownership does not match target dataset.",
+            context={"entity_type": "source_snapshot"},
+        )
+    if art.category != str(ArtifactCategory.SOURCE_SNAPSHOT):
+        raise DataIntegrityError(
+            "Backing artifact category is not a source snapshot.",
+            context={"entity_type": "artifact"},
+        )
+    if snap.sha256_hex != art.sha256_hex or snap.byte_size != art.byte_size:
+        raise DataIntegrityError(
+            "Snapshot and backing artifact checksum or byte-size metadata disagree.",
+            context={"entity_type": "source_snapshot"},
+        )
+
+    handle = open_verified_file_handle(
+        config.layout.root,
+        art.relative_path,
+        expected_sha256=snap.sha256_hex,
+        expected_byte_size=snap.byte_size,
+    )
+    try:
+        yield VerifiedSourceSnapshot(
+            dataset_id=dataset_id,
+            snapshot_id=snapshot_id,
+            artifact_id=art.id,
+            source_format=snap.source_format,
+            original_filename=snap.original_filename,
+            sha256_hex=snap.sha256_hex,
+            byte_size=snap.byte_size,
+            handle=handle,
+        )
+    finally:
+        handle.close()
+
+
 def inspect_committed_snapshot_presence(
     config: AppConfig,
     session_factory: DbSessionFactory | None,
 ) -> bool:
-    """Fast non-hashing check that committed snapshots exist with expected sizes."""
+    """Level 1 readiness check: verify snapshot and canonical artifact parity and size."""
     if session_factory is None:
         return True
     try:
-        artifacts = list_committed_snapshot_artifacts_tx(session_factory)
-        for art in artifacts:
+        pairs = list_committed_snapshots_with_artifacts_tx(session_factory)
+        for snap, art in pairs:
+            if (
+                art is None
+                or art.category != str(ArtifactCategory.SOURCE_SNAPSHOT)
+                or art.dataset_id != snap.dataset_id
+                or art.sha256_hex != snap.sha256_hex
+                or art.byte_size != snap.byte_size
+            ):
+                return False
             target = resolve_contained_path(config.layout.root, art.relative_path)
-            if not target.is_file() or target.stat().st_size != art.byte_size:
+            if target.is_symlink() or target.is_junction() or not target.is_file():
+                return False
+            if target.stat().st_size != art.byte_size:
+                return False
+
+        mat_pairs = list_committed_materializations_with_artifacts_tx(session_factory)
+        for mat, derived_art in mat_pairs:
+            if (
+                derived_art is None
+                or derived_art.category != str(ArtifactCategory.CANONICAL_DATASET)
+                or derived_art.dataset_id != mat.dataset_id
+                or derived_art.sha256_hex != mat.derived_sha256_hex
+                or derived_art.byte_size != mat.derived_byte_size
+            ):
+                return False
+            derived_target = resolve_contained_path(config.layout.root, derived_art.relative_path)
+            if (
+                derived_target.is_symlink()
+                or derived_target.is_junction()
+                or not derived_target.is_file()
+            ):
+                return False
+            if derived_target.stat().st_size != derived_art.byte_size:
                 return False
     except Exception:  # noqa: BLE001
         return False

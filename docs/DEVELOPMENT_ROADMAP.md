@@ -32,7 +32,8 @@
 | Part | Title | Status | Notes |
 |---|---|---|---|
 | 2.1 | Secure file ingestion | COMPLETE (pending developer review) | `IngestionPolicy`, mutation security (`/api/v1/security/mutation-token`), `POST /api/v1/datasets/ingest`, streaming limits, CSV/XLSX envelope defenses, immutable snapshots, `ingestion_records` migration (`2a4f9d7c1b08`), and startup crash reconciliation. |
-| 2.2 | CSV and Excel connectors | NOT STARTED | |
+| 2.1.1 | Secure ingestion audit & hardening | COMPLETE (pending developer review) | Hardened Expat XML parser, semantic OOXML traversal, ZIP64 preflight, nullable compression ratio, Level 2 open-handle snapshot verification (`open_verified_source_snapshot`), ambiguous-commit recovery, cooperative worker cancellation lock lifetimes, replay integrity checks, and portable `frontend/scripts/verify_ingestion_live.mjs`. |
+| 2.2 | CSV and Excel connectors | COMPLETE (pending developer review) | Preservation-first strict RFC-4180 CSV & Expat OOXML XLSX extractors (rejected `fastexcel` for preservation loss), `polars 2.2.0` canonical nullable `String` Zstd Parquet outputs, isolated supervised worker subprocess, `connector_materializations` (`8b3c1e9f4a12`), `GET /connector-info`, `POST /materialize`, startup crash reconciliation, 10k-row adaptive benchmarks, and `frontend/scripts/verify_connector_live.mjs`. |
 | 2.3 | Dataset management | NOT STARTED | |
 | 2.4 | Dataset deletion lifecycle | NOT STARTED | |
 

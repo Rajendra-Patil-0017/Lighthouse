@@ -90,14 +90,14 @@ def test_policy_and_origin_validation_bounds(tmp_path: Path) -> None:
 
 
 def test_alembic_schema_upgrade_downgrade_roundtrip(tmp_path: Path) -> None:
-    """Verify 2a4f9d7c1b08 migration upgrades, downgrades to 6e11cee40bf5, and re-applies."""
+    """Verify 2a4f9d7c1b08 and head migrations upgrade, downgrade, and re-apply."""
     cfg = _cfg(tmp_path)
     cfg.initialize_workspace()
     db_path = get_database_path(cfg)
     alembic_cfg = build_alembic_config(db_path)
 
-    command.upgrade(alembic_cfg, "head")
-    assert get_expected_head_revision(db_path) == "2a4f9d7c1b08"
+    command.upgrade(alembic_cfg, "2a4f9d7c1b08")
+    assert get_expected_head_revision(db_path) == "8b3c1e9f4a12"
 
     engine = create_sqlite_engine(db_path)
     try:
@@ -118,7 +118,8 @@ def test_alembic_schema_upgrade_downgrade_roundtrip(tmp_path: Path) -> None:
     command.upgrade(alembic_cfg, "head")
     engine = create_sqlite_engine(db_path)
     try:
-        assert "ingestion_records" in set(inspect(engine).get_table_names())
+        tables = set(inspect(engine).get_table_names())
+        assert {"ingestion_records", "connector_materializations"}.issubset(tables)
     finally:
         dispose_engine(engine)
 
