@@ -430,8 +430,8 @@ def test_missing_corrupt_artifacts_malformed_json_readonly_and_query_counts(
         finally:
             event.remove(db_engine, "before_cursor_execute", _capture_sql)
 
-        # Strictly constant query count (<= 4) independent of page item count, zero large JSON reads
-        assert len(small_queries) <= 4
+        # Constant query count independent of page size, including deletion-state metadata.
+        assert len(small_queries) <= 5
         assert len(large_queries) == len(small_queries)
         for sql_text in large_queries:
             assert "schema_json" not in sql_text

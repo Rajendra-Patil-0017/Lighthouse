@@ -18,6 +18,8 @@ from lighthouse_engine.domain.ingestion import (
 )
 from lighthouse_engine.errors import (
     DataIntegrityError,
+    DeletionInProgressError,
+    DeletionRecoveryBlockedError,
     EmptyUploadError,
     IdempotencyConflictError,
     PayloadTooLargeError,
@@ -27,6 +29,8 @@ from lighthouse_engine.errors import (
 from lighthouse_engine.infrastructure.database import (
     DbSessionFactory,
     commit_ingestion_bundle_tx,
+    get_active_deletion_for_dataset_tx,
+    has_recovery_blocked_deletion_tx,
     lookup_committed_artifact_tx,
     lookup_ingestion_and_dataset_tx,
 )
@@ -122,6 +126,23 @@ def _trigger_fault(fault_hook: Callable[[str], None] | None, boundary: str) -> N
         fault_hook(boundary)
 
 
+def _ensure_deletion_allows_ingestion(
+    session_factory: DbSessionFactory,
+    spec: IngestionRequestSpec,
+) -> None:
+    if has_recovery_blocked_deletion_tx(session_factory):
+        raise DeletionRecoveryBlockedError(
+            "An unresolved deletion recovery operation blocks new ingestion mutations."
+        )
+    if spec.target_dataset_id is not None:
+        active_del = get_active_deletion_for_dataset_tx(session_factory, spec.target_dataset_id)
+        if active_del is not None:
+            raise DeletionInProgressError(
+                "Target dataset has an active deletion operation and cannot accept new snapshots.",
+                context={"status": str(active_del.status)},
+            )
+
+
 def _preflight_checks(
     config: AppConfig,
     spec: IngestionRequestSpec,
@@ -165,6 +186,7 @@ def execute_ingestion_from_sync_chunks(
         operation_id=operation_id.value,
         idempotency_key=spec.idempotency_key,
     ):
+        _ensure_deletion_allows_ingestion(session_factory, spec)
         _preflight_checks(config, spec)
         _trigger_fault(fault_hook, "before_staging")
 
@@ -234,6 +256,7 @@ async def execute_ingestion_from_async_stream(
     await asyncio.to_thread(lock.acquire)
     stage: StagedIngestionWriter | None = None
     try:
+        await asyncio.to_thread(_ensure_deletion_allows_ingestion, session_factory, spec)
         await asyncio.to_thread(_preflight_checks, config, spec)
         _trigger_fault(fault_hook, "before_staging")
 

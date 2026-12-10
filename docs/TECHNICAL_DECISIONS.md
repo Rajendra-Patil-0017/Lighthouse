@@ -317,3 +317,12 @@
 - **Confirmed Combined Budget Correction (`Implemented`)**: `read_verified_parquet_preview_page()` + `ensure_ascii=False` inside `worker_runner.py` enforce compact UTF-8 JSON row-budget bounds before writing `worker_result.json`, preventing `max_worker_output_bytes` (`2 MiB`) from rejecting valid `5,000`-cell / `2,048`-byte wide previews with `503 WORKER_FAILED` prior to HTTP `1 MiB` response trimming (`413 PAYLOAD_TOO_LARGE` when even 1 row exceeds budget).
 - **Clarified Deadline & Lock Boundaries (`Implemented`)**: `preview_deadline_seconds = 15.0` strictly bounds isolated child subprocess execution (`408 WORKER_TIMEOUT`), not lock acquisition, parent Level 2 staging copy, mapping, or serialization; live Chrome + Vite proxy end-to-end checks (`frontend/scripts/verify_dataset_management_live.mjs`) and portable low-compressibility benchmarks (`backend/scripts/benchmark_previews.py`) are verified.
 - **Unchanged Scope & Gate Boundaries**: Dataset deletion (`Part 2.4`), `Phase 3+` profiling/transformations/pipelines, dataset/preview UI (`0/10` outreach gate), and acceptance tests `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`.
+
+---
+
+### Structural Profiling Foundation (`Part 3.1.1`)
+
+- **Full-Coverage Aggregate Profiling (`Implemented`)**: Structural profiling reads canonical nullable `String` Parquet once through one bounded lazy aggregate query, validates actual row count and schema, and does not sample or create cleaned/canonical replacements.
+- **Conservative Structural Semantics (`Implemented`)**: Actual null, exact empty string, whitespace-only and non-blank values are mutually exclusive. Candidate missing markers use exact case-insensitive ASCII matching after observational trimming and remain observations within non-blank values.
+- **Privacy and Preservation (`Implemented`)**: Results contain only aggregate counts, ratios and bounded structural metadata. Profiling does not retain raw values or per-value hashes and does not modify source or canonical files.
+- **Scope Boundary**: No profile persistence, migration, API route, automatic execution, production worker, semantic inference, quality scoring or transformations are introduced. Detailed contract is in [architecture/DATA_PROFILING.md](architecture/DATA_PROFILING.md).

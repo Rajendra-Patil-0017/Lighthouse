@@ -285,6 +285,7 @@ class DatasetSummarySchema(BaseModel):
     latest_successful_materialization: LatestSuccessfulMaterializationRefSchema | None = None
     integrity_status: IntegrityStatusLiteral
     integrity_check_level: IntegrityLevelLiteral
+    active_deletion_status: str | None = None
 
 
 class DatasetRegistryResponse(BaseModel):
@@ -318,6 +319,7 @@ class DatasetDetailResponse(BaseModel):
     latest_successful_materialization: LatestSuccessfulMaterializationRefSchema | None = None
     latest_successful_integrity_status: IntegrityStatusLiteral
     latest_successful_integrity_level: IntegrityLevelLiteral
+    active_deletion_status: str | None = None
 
 
 class SnapshotHistoryItemSchema(BaseModel):
@@ -533,3 +535,137 @@ class CanonicalPreviewResponse(BaseModel):
     next_offset: int | None = None
     response_budget_limited: bool
     serialized_bytes: int = Field(ge=1)
+
+
+class DeletionPlanIssueSchema(BaseModel):
+    """Sanitized, path-free warning or blocker item in a dataset deletion plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1)
+    severity: Literal["warning", "blocker"]
+    message: str = Field(min_length=1)
+    entity_type: str = Field(min_length=1)
+    artifact_category: str | None = None
+
+
+class DeletionImpactSummarySchema(BaseModel):
+    """Bounded dependency and Level 1 byte-observation summary without reclaimed guarantees."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_count: Literal[1] = 1
+    source_snapshot_count: int = Field(ge=0)
+    ingestion_record_count: int = Field(ge=0)
+    materialization_count: int = Field(ge=0)
+    succeeded_materialization_count: int = Field(ge=0)
+    failed_materialization_count: int = Field(ge=0)
+    total_artifact_count: int = Field(ge=0)
+    artifact_counts_by_category: dict[str, int]
+    present_artifact_count: int = Field(ge=0)
+    missing_artifact_count: int = Field(ge=0)
+    size_mismatch_artifact_count: int = Field(ge=0)
+    blocked_artifact_count: int = Field(ge=0)
+    same_content_other_dataset_artifact_count: int = Field(ge=0)
+    registered_artifact_bytes: int = Field(ge=0)
+    observed_file_bytes: int = Field(ge=0)
+    reclaimable_storage_guarantee: Literal["not_guaranteed"] = "not_guaranteed"
+
+
+class DatasetDeletionPlanResponse(BaseModel):
+    """Non-destructive read-only dataset deletion plan and deterministic fingerprint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_version: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    dataset_name: str = Field(min_length=1)
+    eligibility: Literal["eligible", "eligible_with_warnings", "blocked"]
+    plan_fingerprint: str = Field(min_length=64, max_length=64)
+    verification_level: Literal["level_1_presence_and_ownership"]
+    generated_at_utc: dt.datetime
+    impact: DeletionImpactSummarySchema
+    warnings: list[DeletionPlanIssueSchema]
+    blockers: list[DeletionPlanIssueSchema]
+    total_warning_count: int = Field(ge=0)
+    total_blocker_count: int = Field(ge=0)
+    warnings_truncated: bool
+    blockers_truncated: bool
+    execution_available: Literal[True] = True
+    deletion_supported: Literal[True] = True
+
+
+class DeletionAuthorizationRequest(BaseModel):
+    """Explicit human confirmation request bound to a computed deletion plan fingerprint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_plan_fingerprint: str = Field(min_length=64, max_length=64)
+    explicit_confirmation: bool
+
+
+class DeletionAuthorizationResponse(BaseModel):
+    """Expiring server-issued deletion confirmation token contract prior to Part 2.4.2."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str = Field(min_length=1)
+    plan_fingerprint: str = Field(min_length=64, max_length=64)
+    confirmation_token: str = Field(min_length=1)
+    token_version: int = Field(ge=1)
+    purpose: Literal["dataset_deletion"]
+    eligibility: Literal["eligible", "eligible_with_warnings"]
+    issued_at_utc: dt.datetime
+    expires_at_utc: dt.datetime
+    ttl_seconds: int = Field(ge=1)
+    execution_available: Literal[True] = True
+    deletion_supported: Literal[True] = True
+
+
+class DeletionExecutionRequest(BaseModel):
+    """Explicit authorized dataset deletion execution request bound to a signed token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_plan_fingerprint: str = Field(min_length=64, max_length=64)
+    confirmation_token: str = Field(min_length=16, max_length=2048)
+    explicit_confirmation: bool
+
+
+class DeletionOperationStatusResponse(BaseModel):
+    """Safe, path-free status and completion receipt for durable deletion operations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    status: Literal[
+        "authorized",
+        "staging",
+        "staged",
+        "metadata_committed",
+        "purging",
+        "completed",
+        "rollback_pending",
+        "rolled_back",
+        "recovery_blocked",
+    ]
+    metadata_deleted: bool
+    cleanup_complete: bool
+    recovery_required: bool
+    replayed: bool
+    expected_snapshot_count: int = Field(ge=0)
+    expected_ingestion_count: int = Field(ge=0)
+    expected_materialization_count: int = Field(ge=0)
+    expected_artifact_count: int = Field(ge=0)
+    deleted_snapshot_count: int = Field(ge=0)
+    deleted_ingestion_count: int = Field(ge=0)
+    deleted_materialization_count: int = Field(ge=0)
+    deleted_artifact_count: int = Field(ge=0)
+    purged_file_count: int = Field(ge=0)
+    missing_file_count: int = Field(ge=0)
+    restored_file_count: int = Field(ge=0)
+    error_code: str | None = None
+    created_at_utc: dt.datetime
+    updated_at_utc: dt.datetime
+    completed_at_utc: dt.datetime | None = None

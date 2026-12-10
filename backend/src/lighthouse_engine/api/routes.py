@@ -8,7 +8,9 @@ from collections.abc import AsyncIterator
 from typing import Literal, cast
 
 from fastapi import APIRouter, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ValidationError
 from starlette.requests import ClientDisconnect
 
 from lighthouse_engine.api.error_handlers import resolve_request_id
@@ -16,9 +18,16 @@ from lighthouse_engine.api.schemas import (
     CanonicalPreviewResponse,
     ConnectorDiagnosticSchema,
     ConnectorInfoResponse,
+    DatasetDeletionPlanResponse,
     DatasetDetailResponse,
     DatasetRegistryResponse,
     DatasetSummarySchema,
+    DeletionAuthorizationRequest,
+    DeletionAuthorizationResponse,
+    DeletionExecutionRequest,
+    DeletionImpactSummarySchema,
+    DeletionOperationStatusResponse,
+    DeletionPlanIssueSchema,
     DiagnosticsSummarySchema,
     ErrorResponse,
     HealthResponse,
@@ -68,6 +77,12 @@ from lighthouse_engine.application.datasets import (
     list_datasets_registry,
     list_snapshot_materializations,
 )
+from lighthouse_engine.application.deletion import (
+    authorize_dataset_deletion,
+    execute_dataset_deletion,
+    generate_dataset_deletion_plan,
+    get_deletion_operation_status,
+)
 from lighthouse_engine.application.ingestion import (
     IngestionRequestSpec,
     execute_ingestion_from_async_stream,
@@ -75,7 +90,16 @@ from lighthouse_engine.application.ingestion import (
 from lighthouse_engine.application.previews import get_materialization_preview_async
 from lighthouse_engine.config import OWNED_SUBDIRECTORIES, AppConfig
 from lighthouse_engine.domain.connectors import ConnectorConfig
-from lighthouse_engine.domain.identifiers import DatasetId, MaterializationId, SnapshotId
+from lighthouse_engine.domain.deletion import (
+    DeletionOperationStatus,
+    DeletionOperationSummary,
+)
+from lighthouse_engine.domain.identifiers import (
+    DatasetId,
+    DeletionOperationId,
+    MaterializationId,
+    SnapshotId,
+)
 from lighthouse_engine.domain.ingestion import (
     parse_and_validate_filename_header,
     parse_optional_dataset_name_header,
@@ -83,11 +107,13 @@ from lighthouse_engine.domain.ingestion import (
 )
 from lighthouse_engine.errors import (
     InvalidInputError,
+    PayloadTooLargeError,
     ServiceUnavailableError,
     UnsupportedFormatError,
 )
 from lighthouse_engine.infrastructure.database import (
     DbSessionFactory,
+    has_recovery_blocked_deletion_tx,
     inspect_database_readiness,
 )
 from lighthouse_engine.infrastructure.storage.ingestion_store import (
@@ -150,8 +176,10 @@ async def get_readiness(request: Request) -> ReadinessResponse | JSONResponse:
         getattr(request.app.state, "session_factory", None),
     )
     if ws_status == "ok" and db_status == "ok" and schema_status == "ok":
-        if not storage_integrity_ok or not inspect_committed_snapshot_presence(
-            config, session_factory
+        if (
+            not storage_integrity_ok
+            or not inspect_committed_snapshot_presence(config, session_factory)
+            or (session_factory is not None and has_recovery_blocked_deletion_tx(session_factory))
         ):
             ws_status = "error"
 
@@ -503,10 +531,15 @@ def _reject_unknown_query_params(request: Request, allowed: frozenset[str]) -> N
             )
 
 
-def _metadata_json_response(payload: dict[str, object], *, request_id: str) -> JSONResponse:
+def _metadata_json_response(
+    payload: dict[str, object],
+    *,
+    request_id: str,
+    status_code: int = 200,
+) -> JSONResponse:
     headers = dict(METADATA_READ_SECURITY_HEADERS)
     headers["X-Request-ID"] = request_id
-    return JSONResponse(status_code=200, content=payload, headers=headers)
+    return JSONResponse(status_code=status_code, content=payload, headers=headers)
 
 
 def _serialize_diag_summary(
@@ -642,6 +675,7 @@ async def list_datasets(
                 ),
                 integrity_status=item.integrity_status.value,
                 integrity_check_level=item.integrity_check_level.value,
+                active_deletion_status=item.active_deletion_status,
             )
             for item in page.items
         ],
@@ -694,6 +728,7 @@ async def get_dataset_overview(request: Request, dataset_id: str) -> JSONRespons
         ),
         latest_successful_integrity_status=detail.latest_successful_integrity_status.value,
         latest_successful_integrity_level=detail.latest_successful_integrity_level.value,
+        active_deletion_status=detail.active_deletion_status,
     ).model_dump(mode="json")
     return _metadata_json_response(payload, request_id=req_id)
 
@@ -1035,4 +1070,331 @@ async def get_materialization_preview(
         status_code=200,
         media_type="application/json",
         headers=headers,
+    )
+
+
+@router.get(
+    "/datasets/{dataset_id}/deletion-plan",
+    response_model=DatasetDeletionPlanResponse,
+    summary="Compute a non-destructive dataset deletion dependency and safety plan",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_dataset_deletion_plan(
+    request: Request,
+    dataset_id: str,
+) -> JSONResponse:
+    """Discover dependencies and Level 1 artifact safety without altering any state."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    app_logger: logging.Logger | None = getattr(request.app.state, "logger", None)
+    validated_dataset_id = DatasetId(dataset_id)
+
+    plan = await asyncio.to_thread(
+        generate_dataset_deletion_plan,
+        config,
+        sf,
+        dataset_id=validated_dataset_id,
+        request_id=req_id,
+        logger=app_logger,
+    )
+    inv = plan.inventory
+    payload = DatasetDeletionPlanResponse(
+        plan_version=plan.plan_version,
+        dataset_id=plan.dataset_id,
+        dataset_name=plan.dataset_name,
+        eligibility=plan.eligibility.value,
+        plan_fingerprint=plan.plan_fingerprint,
+        verification_level=plan.verification_level,  # type: ignore[arg-type]
+        generated_at_utc=plan.generated_at_utc,
+        impact=DeletionImpactSummarySchema(
+            dataset_count=1,
+            source_snapshot_count=len(inv.source_snapshot_ids),
+            ingestion_record_count=len(inv.ingestion_record_ids),
+            materialization_count=(
+                len(inv.succeeded_materialization_ids) + len(inv.failed_materialization_ids)
+            ),
+            succeeded_materialization_count=len(inv.succeeded_materialization_ids),
+            failed_materialization_count=len(inv.failed_materialization_ids),
+            total_artifact_count=len(inv.artifacts),
+            artifact_counts_by_category=dict(inv.artifact_counts_by_category),
+            present_artifact_count=inv.present_artifact_count,
+            missing_artifact_count=inv.missing_artifact_count,
+            size_mismatch_artifact_count=inv.size_mismatch_artifact_count,
+            blocked_artifact_count=inv.blocked_artifact_count,
+            same_content_other_dataset_artifact_count=(
+                inv.same_content_other_dataset_artifact_count
+            ),
+            registered_artifact_bytes=inv.registered_artifact_bytes,
+            observed_file_bytes=inv.observed_file_bytes,
+            reclaimable_storage_guarantee="not_guaranteed",
+        ),
+        warnings=[
+            DeletionPlanIssueSchema(
+                code=item.code,
+                severity=item.severity.value,
+                message=item.message,
+                entity_type=item.entity_type,
+                artifact_category=item.artifact_category,
+            )
+            for item in plan.warnings
+        ],
+        blockers=[
+            DeletionPlanIssueSchema(
+                code=item.code,
+                severity=item.severity.value,
+                message=item.message,
+                entity_type=item.entity_type,
+                artifact_category=item.artifact_category,
+            )
+            for item in plan.blockers
+        ],
+        total_warning_count=plan.total_warning_count,
+        total_blocker_count=plan.total_blocker_count,
+        warnings_truncated=plan.total_warning_count > len(plan.warnings),
+        blockers_truncated=plan.total_blocker_count > len(plan.blockers),
+        execution_available=True,
+        deletion_supported=True,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+MAX_DELETION_REQUEST_JSON_BYTES = 8_192
+
+
+async def _parse_bounded_json_body[JsonModelT: BaseModel](
+    request: Request,
+    model_cls: type[JsonModelT],
+    *,
+    max_bytes: int = MAX_DELETION_REQUEST_JSON_BYTES,
+) -> JsonModelT:
+    content_type = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise InvalidInputError(
+            "Request requires an application/json Content-Type.",
+            context={"header": "Content-Type"},
+        )
+    declared_len = request.headers.get("Content-Length")
+    if declared_len is not None:
+        try:
+            if int(declared_len) > max_bytes:
+                raise PayloadTooLargeError(
+                    "JSON request body exceeds maximum permitted size.",
+                    context={"max_bytes": max_bytes},
+                )
+        except ValueError:
+            pass
+    raw_body = await request.body()
+    if len(raw_body) > max_bytes:
+        raise PayloadTooLargeError(
+            "JSON request body exceeds maximum permitted size.",
+            context={"max_bytes": max_bytes},
+        )
+    try:
+        return model_cls.model_validate_json(raw_body)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+
+@router.post(
+    "/datasets/{dataset_id}/deletion-authorization",
+    response_model=DeletionAuthorizationResponse,
+    summary="Revalidate deletion plan and issue a short-lived signed confirmation token",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": DeletionAuthorizationRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_dataset_deletion_authorization(
+    request: Request,
+    dataset_id: str,
+) -> JSONResponse:
+    """Authorize future deletion for a verified, non-stale plan without deleting any data."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    expected_token = cast(str, getattr(request.app.state, "mutation_token", ""))
+    verify_mutation_request(request, config, expected_token=expected_token)
+    _reject_unknown_query_params(request, frozenset())
+    body = await _parse_bounded_json_body(request, DeletionAuthorizationRequest)
+
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    app_logger: logging.Logger | None = getattr(request.app.state, "logger", None)
+    signing_secret = cast(bytes, getattr(request.app.state, "deletion_signing_secret", b""))
+    validated_dataset_id = DatasetId(dataset_id)
+
+    _, grant = await asyncio.to_thread(
+        authorize_dataset_deletion,
+        config,
+        sf,
+        dataset_id=validated_dataset_id,
+        expected_plan_fingerprint=body.expected_plan_fingerprint,
+        explicit_confirmation=body.explicit_confirmation,
+        signing_secret=signing_secret,
+        request_id=req_id,
+        logger=app_logger,
+    )
+    payload = DeletionAuthorizationResponse(
+        dataset_id=grant.dataset_id,
+        plan_fingerprint=grant.plan_fingerprint,
+        confirmation_token=grant.confirmation_token,
+        token_version=grant.token_version,
+        purpose=grant.purpose,  # type: ignore[arg-type]
+        eligibility=(
+            "eligible" if grant.eligibility.value == "eligible" else "eligible_with_warnings"
+        ),
+        issued_at_utc=grant.issued_at_utc,
+        expires_at_utc=grant.expires_at_utc,
+        ttl_seconds=grant.ttl_seconds,
+        execution_available=True,
+        deletion_supported=True,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+def _serialize_deletion_operation_summary(
+    summary: DeletionOperationSummary,
+) -> dict[str, object]:
+    return DeletionOperationStatusResponse(
+        operation_id=summary.operation_id,
+        dataset_id=summary.dataset_id,
+        status=summary.status.value,
+        metadata_deleted=summary.metadata_deleted,
+        cleanup_complete=summary.cleanup_complete,
+        recovery_required=summary.recovery_required,
+        replayed=summary.replayed,
+        expected_snapshot_count=summary.expected_snapshot_count,
+        expected_ingestion_count=summary.expected_ingestion_count,
+        expected_materialization_count=summary.expected_materialization_count,
+        expected_artifact_count=summary.expected_artifact_count,
+        deleted_snapshot_count=summary.deleted_snapshot_count,
+        deleted_ingestion_count=summary.deleted_ingestion_count,
+        deleted_materialization_count=summary.deleted_materialization_count,
+        deleted_artifact_count=summary.deleted_artifact_count,
+        purged_file_count=summary.purged_file_count,
+        missing_file_count=summary.missing_file_count,
+        restored_file_count=summary.restored_file_count,
+        error_code=summary.error_code,
+        created_at_utc=summary.created_at_utc,
+        updated_at_utc=summary.updated_at_utc,
+        completed_at_utc=summary.completed_at_utc,
+    ).model_dump(mode="json")
+
+
+@router.post(
+    "/datasets/{dataset_id}/deletion-execution",
+    response_model=DeletionOperationStatusResponse,
+    summary="Execute crash-safe, authorized dataset deletion with durable journal recovery",
+    responses={
+        200: {"model": DeletionOperationStatusResponse},
+        202: {"model": DeletionOperationStatusResponse},
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": DeletionExecutionRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_dataset_deletion_execution(
+    request: Request,
+    dataset_id: str,
+) -> JSONResponse:
+    """Execute crash-safe deletion for an authorized non-stale plan."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    expected_token = cast(str, getattr(request.app.state, "mutation_token", ""))
+    verify_mutation_request(request, config, expected_token=expected_token)
+    _reject_unknown_query_params(request, frozenset())
+    body = await _parse_bounded_json_body(request, DeletionExecutionRequest)
+
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    app_logger: logging.Logger | None = getattr(request.app.state, "logger", None)
+    signing_secret = cast(bytes, getattr(request.app.state, "deletion_signing_secret", b""))
+    validated_dataset_id = DatasetId(dataset_id)
+
+    summary = await asyncio.to_thread(
+        execute_dataset_deletion,
+        config,
+        sf,
+        dataset_id=validated_dataset_id,
+        expected_plan_fingerprint=body.expected_plan_fingerprint,
+        confirmation_token=body.confirmation_token,
+        explicit_confirmation=body.explicit_confirmation,
+        signing_secret=signing_secret,
+        request_id=req_id,
+        logger=app_logger,
+    )
+    payload = _serialize_deletion_operation_summary(summary)
+    http_status = 200 if summary.status == DeletionOperationStatus.COMPLETED else 202
+    return _metadata_json_response(payload, request_id=req_id, status_code=http_status)
+
+
+@router.get(
+    "/deletion-operations/{operation_id}",
+    response_model=DeletionOperationStatusResponse,
+    summary="Retrieve non-sensitive status and receipt for a deletion operation",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_deletion_operation(
+    request: Request,
+    operation_id: str,
+) -> JSONResponse:
+    """Return durable deletion journal progress or minimized completion receipt."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    validated_op_id = DeletionOperationId(operation_id)
+    summary = await asyncio.to_thread(
+        get_deletion_operation_status,
+        sf,
+        operation_id=validated_op_id,
+    )
+    return _metadata_json_response(
+        _serialize_deletion_operation_summary(summary),
+        request_id=req_id,
     )

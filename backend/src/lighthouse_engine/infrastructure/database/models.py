@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
@@ -232,3 +233,110 @@ class ConnectorMaterializationORM(Base):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
     completed_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class DeletionOperationORM(Base):
+    """Durable crash-safe deletion journal surviving target dataset metadata removal."""
+
+    __tablename__ = "deletion_operations"
+    __table_args__ = (
+        UniqueConstraint("auth_nonce_sha256", name="uq_deletion_operations_auth_nonce"),
+        Index(
+            "uq_deletion_operations_auth_token",
+            "auth_token_sha256",
+            unique=True,
+            sqlite_where=text("auth_token_sha256 IS NOT NULL"),
+        ),
+        Index(
+            "uq_deletion_operations_active_dataset",
+            "dataset_id",
+            unique=True,
+            sqlite_where=text("status NOT IN ('completed', 'rolled_back')"),
+        ),
+        Index(
+            "ix_deletion_operations_status_created",
+            "status",
+            "created_at_utc",
+        ),
+        CheckConstraint(
+            "status IN ('authorized', 'staging', 'staged', 'metadata_committed', "
+            "'purging', 'completed', 'rollback_pending', 'rolled_back', 'recovery_blocked')",
+            name="ck_deletion_operations_status_valid",
+        ),
+        CheckConstraint(
+            "eligibility IN ('eligible', 'eligible_with_warnings')",
+            name="ck_deletion_operations_eligibility_valid",
+        ),
+        CheckConstraint(
+            "operation_version >= 1 "
+            "AND expected_snapshot_count >= 0 AND expected_ingestion_count >= 0 "
+            "AND expected_materialization_count >= 0 AND expected_artifact_count >= 0 "
+            "AND deleted_snapshot_count >= 0 AND deleted_ingestion_count >= 0 "
+            "AND deleted_materialization_count >= 0 AND deleted_artifact_count >= 0 "
+            "AND purged_file_count >= 0 AND missing_file_count >= 0 AND restored_file_count >= 0",
+            name="ck_deletion_operations_counts_non_negative",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    operation_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    plan_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    auth_nonce_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    auth_token_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    eligibility: Mapped[str] = mapped_column(String(32), nullable=False)
+    staging_relpath: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    expected_snapshot_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    expected_ingestion_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    expected_materialization_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    expected_artifact_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    deleted_snapshot_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deleted_ingestion_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deleted_materialization_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deleted_artifact_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    purged_file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    missing_file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    restored_file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    metadata_committed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    updated_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    completed_at_utc: Mapped[dt.datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+
+
+class DeletionOperationArtifactORM(Base):
+    """Per-artifact durable relocation and recovery inventory for active deletions."""
+
+    __tablename__ = "deletion_operation_artifacts"
+    __table_args__ = (
+        UniqueConstraint("operation_id", "artifact_id", name="uq_deletion_op_artifacts_op_art"),
+        Index("ix_deletion_op_artifacts_operation", "operation_id"),
+        CheckConstraint("expected_byte_size >= 0", name="ck_deletion_op_artifacts_size_nonneg"),
+        CheckConstraint(
+            "initial_safety_status IN ('present', 'missing', 'size_mismatch')",
+            name="ck_deletion_op_artifacts_safety_valid",
+        ),
+        CheckConstraint(
+            "transfer_state IN ('pending', 'missing_at_plan', 'staging_initiated', 'staged', "
+            "'restored', 'purged', 'missing_at_purge', 'blocked')",
+            name="ck_deletion_op_artifacts_state_valid",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    operation_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("deletion_operations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    dataset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    original_relpath: Mapped[str] = mapped_column(String(512), nullable=False)
+    staging_relpath: Mapped[str] = mapped_column(String(512), nullable=False)
+    expected_byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    initial_safety_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    file_device_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_inode: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    transfer_state: Mapped[str] = mapped_column(String(32), nullable=False)

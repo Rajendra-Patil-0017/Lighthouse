@@ -7,16 +7,18 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import IO, Any, BinaryIO
 
 from lighthouse_engine.config import AppConfig, IngestionPolicy, WorkspaceLayout
 from lighthouse_engine.domain.connectors import CANONICAL_REPRESENTATION_VERSION
+from lighthouse_engine.domain.deletion import ArtifactOwnershipCheck, ArtifactSafetyStatus
 from lighthouse_engine.domain.identifiers import (
     ArtifactId,
     DatasetId,
@@ -37,6 +39,7 @@ from lighthouse_engine.errors import (
     ResourceNotFoundError,
     StateConflictError,
     StorageWriteFailedError,
+    UnsafePathError,
 )
 from lighthouse_engine.infrastructure.database import (
     ArtifactRecord,
@@ -49,12 +52,15 @@ from lighthouse_engine.infrastructure.database import (
     list_committed_materializations_with_artifacts_tx,
     list_committed_snapshot_artifacts_tx,
     list_committed_snapshots_with_artifacts_tx,
+    list_incomplete_deletion_operations_tx,
     lookup_committed_artifact_tx,
     lookup_committed_snapshot_bundle_tx,
 )
 from lighthouse_engine.infrastructure.paths import ensure_safe_relative_path, resolve_contained_path
 from lighthouse_engine.infrastructure.storage.artifacts import (
+    RESERVED_FUTURE_CATEGORIES,
     ArtifactCategory,
+    _assert_no_case_collision,
     build_owned_artifact_relative_path,
     resolve_owned_artifact_path,
 )
@@ -834,6 +840,8 @@ class ReconciliationReport:
     cleaned_uncommitted_artifacts: int
     cleaned_postcommit_remnants: int
     integrity_failures: tuple[str, ...]
+    reconciled_deletion_rollbacks: int = 0
+    reconciled_deletion_purges: int = 0
 
     @property
     def storage_healthy(self) -> bool:
@@ -869,9 +877,16 @@ def reconcile_workspace_ingestion(
     config: AppConfig,
     session_factory: DbSessionFactory | None,
 ) -> ReconciliationReport:
-    """Reconcile interrupted ingestions without deleting unrelated or active files."""
+    """Reconcile interrupted ingestions and deletion journals without harming active work."""
+    from lighthouse_engine.infrastructure.storage.deletion_store import (
+        reconcile_deletion_operations,
+    )
+
     layout = config.layout
-    if not layout.staging_dir.is_dir():
+    has_incomplete_deletions = session_factory is not None and bool(
+        list_incomplete_deletion_operations_tx(session_factory)
+    )
+    if not layout.staging_dir.is_dir() and not has_incomplete_deletions:
         return ReconciliationReport(
             skipped_busy=False,
             cleaned_staging_dirs=0,
@@ -900,61 +915,74 @@ def reconcile_workspace_ingestion(
     cleaned_staging = 0
     cleaned_uncommitted = 0
     cleaned_remnants = 0
+    reconciled_del_rollbacks = 0
+    reconciled_del_purges = 0
     integrity_failures: list[str] = []
 
     try:
-        for entry in sorted(layout.staging_dir.iterdir(), key=lambda p: p.name):
-            if not entry.is_dir() or not (
-                entry.name.startswith("ingest_")
-                or entry.name.startswith("mat_")
-                or entry.name.startswith("prv_")
-            ):
-                continue
-            if entry.is_symlink() or entry.is_junction():
-                continue
+        del_summary = reconcile_deletion_operations(layout, session_factory)
+        reconciled_del_rollbacks = del_summary.rolled_back_operations
+        reconciled_del_purges = del_summary.purged_operations
+        for blocked_id in del_summary.blocked_operations:
+            integrity_failures.append(f"deletion_recovery_blocked:{blocked_id}")
+        for unknown_dir in del_summary.unknown_staging_dirs:
+            integrity_failures.append(f"unknown_deletion_staging:{unknown_dir}")
 
-            if _is_worker_lock_active(entry / ".worker.lock"):
-                integrity_failures.append(f"active_worker:{entry.name}")
-                continue
+        if layout.staging_dir.is_dir():
+            for entry in sorted(layout.staging_dir.iterdir(), key=lambda p: p.name):
+                if not entry.is_dir() or not (
+                    entry.name.startswith("ingest_")
+                    or entry.name.startswith("mat_")
+                    or entry.name.startswith("prv_")
+                ):
+                    continue
+                if entry.is_symlink() or entry.is_junction():
+                    continue
 
-            manifest_path = entry / MANIFEST_FILENAME
-            manifest = _parse_manifest_safely(manifest_path) if manifest_path.is_file() else None
+                if _is_worker_lock_active(entry / ".worker.lock"):
+                    integrity_failures.append(f"active_worker:{entry.name}")
+                    continue
 
-            if manifest is not None and session_factory is not None:
-                art_id_raw = manifest.get("artifact_id") or manifest.get("derived_artifact_id")
-                final_rel_raw = manifest.get("final_relpath")
-                if isinstance(art_id_raw, str) and isinstance(final_rel_raw, str):
-                    committed = lookup_committed_artifact_tx(
-                        session_factory, ArtifactId(art_id_raw)
-                    )
-                    if committed is None:
-                        # Crashed before SQLite commit -> clean only owned unreferenced target
-                        try:
-                            target = resolve_contained_path(layout.root, final_rel_raw)
-                            if target.is_file():
-                                target.unlink()
-                                cleaned_uncommitted += 1
-                                try:
-                                    if not any(target.parent.iterdir()):
-                                        target.parent.rmdir()
-                                except OSError:
-                                    pass
-                        except Exception:  # noqa: BLE001
-                            integrity_failures.append(art_id_raw)
-                    else:
-                        # Crashed after commit before cleanup -> verify artifact and remove remnant
-                        res = verify_file_integrity(
-                            layout.root,
-                            committed.relative_path,
-                            expected_sha256=committed.sha256_hex,
-                            expected_byte_size=committed.byte_size,
+                manifest_path = entry / MANIFEST_FILENAME
+                manifest = (
+                    _parse_manifest_safely(manifest_path) if manifest_path.is_file() else None
+                )
+
+                if manifest is not None and session_factory is not None:
+                    art_id_raw = manifest.get("artifact_id") or manifest.get("derived_artifact_id")
+                    final_rel_raw = manifest.get("final_relpath")
+                    if isinstance(art_id_raw, str) and isinstance(final_rel_raw, str):
+                        committed = lookup_committed_artifact_tx(
+                            session_factory, ArtifactId(art_id_raw)
                         )
-                        if res.status != IntegrityStatus.VALID:
-                            integrity_failures.append(committed.id.value)
-                        cleaned_remnants += 1
+                        if committed is None:
+                            # Crashed before SQLite commit -> clean only owned unreferenced target
+                            try:
+                                target = resolve_contained_path(layout.root, final_rel_raw)
+                                if target.is_file():
+                                    target.unlink()
+                                    cleaned_uncommitted += 1
+                                    try:
+                                        if not any(target.parent.iterdir()):
+                                            target.parent.rmdir()
+                                    except OSError:
+                                        pass
+                            except Exception:  # noqa: BLE001
+                                integrity_failures.append(art_id_raw)
+                        else:
+                            # Crashed after commit before cleanup -> verify artifact & clean
+                            res = verify_file_integrity(
+                                layout.root,
+                                committed.relative_path,
+                                expected_sha256=committed.sha256_hex,
+                                expected_byte_size=committed.byte_size,
+                            )
+                            if res.status != IntegrityStatus.VALID:
+                                integrity_failures.append(committed.id.value)
+                            cleaned_remnants += 1
 
-            shutil.rmtree(entry, ignore_errors=True)
-            cleaned_staging += 1
+                shutil.rmtree(entry, ignore_errors=True)
+                cleaned_staging += 1
 
         # Verify committed source snapshots and derived canonical artifacts cleanly
         if session_factory is not None:
@@ -981,6 +1009,8 @@ def reconcile_workspace_ingestion(
         cleaned_uncommitted_artifacts=cleaned_uncommitted,
         cleaned_postcommit_remnants=cleaned_remnants,
         integrity_failures=tuple(integrity_failures),
+        reconciled_deletion_rollbacks=reconciled_del_rollbacks,
+        reconciled_deletion_purges=reconciled_del_purges,
     )
 
 
@@ -1331,3 +1361,378 @@ def stage_verified_canonical_artifact(
     finally:
         if stage_dir.exists():
             shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def _matches_category_owned_location(
+    *,
+    category: ArtifactCategory,
+    dataset_id: str,
+    artifact_id: str,
+    rel_posix: str,
+) -> bool:
+    """Verify relative path strictly conforms to Lighthouse's per-category ownership layout."""
+    parts = PurePosixPath(rel_posix).parts
+    if not parts:
+        return False
+    filename = parts[-1]
+    name_parts = filename.split(".")
+    if len(name_parts) != 2 or name_parts[0] != artifact_id or not name_parts[1].isalnum():
+        return False
+
+    if category == ArtifactCategory.SOURCE_SNAPSHOT:
+        return len(parts) == 3 and parts[0] == "snapshots" and parts[1] == dataset_id
+    if category == ArtifactCategory.CANONICAL_DATASET:
+        return (
+            len(parts) == 4
+            and parts[0] == "outputs"
+            and parts[1] == dataset_id
+            and parts[2] == "canonical"
+        )
+    if category == ArtifactCategory.ORPHAN:
+        return len(parts) == 3 and parts[0] == "orphan_artifacts" and parts[1] == dataset_id
+    if category == ArtifactCategory.PREVIEW:
+        return len(parts) == 3 and parts[0] == "cache" and parts[1] == dataset_id
+    if category == ArtifactCategory.STAGING:
+        return len(parts) == 3 and parts[0] == "staging" and bool(parts[1])
+    if category == ArtifactCategory.PROCESSED_OUTPUT:
+        return (
+            len(parts) == 4
+            and parts[0] == "outputs"
+            and parts[1] == dataset_id
+            and bool(parts[2])
+            and parts[2] != "canonical"
+        )
+    if category == ArtifactCategory.QUARANTINE:
+        return (
+            len(parts) == 4
+            and parts[0] == "quarantine"
+            and parts[1] == dataset_id
+            and bool(parts[2])
+        )
+    return False
+
+
+def inspect_deletion_artifacts_safety(
+    layout: WorkspaceLayout,
+    *,
+    dataset_id: str,
+    artifacts: Sequence[ArtifactRecord],
+) -> tuple[ArtifactOwnershipCheck, ...]:
+    """Perform non-destructive Level 1 ownership and filesystem safety checks per artifact."""
+    normalized_keys: list[str | None] = []
+    location_counts: dict[str, int] = {}
+
+    for art in artifacts:
+        try:
+            safe_rel = ensure_safe_relative_path(art.relative_path)
+            key = safe_rel.as_posix().lower()
+            normalized_keys.append(key)
+            location_counts[key] = location_counts.get(key, 0) + 1
+        except UnsafePathError:
+            normalized_keys.append(None)
+
+    results: list[ArtifactOwnershipCheck] = []
+    for art, loc_key in zip(artifacts, normalized_keys, strict=True):
+        art_id_str = str(art.id)
+        art_ds_str = str(art.dataset_id)
+
+        try:
+            category = ArtifactCategory(art.category)
+        except ValueError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.UNSUPPORTED_CATEGORY,
+                    detail_code="unsupported_artifact_category",
+                    reserved_future_category=False,
+                )
+            )
+            continue
+
+        reserved_cat = category in RESERVED_FUTURE_CATEGORIES
+
+        if art_ds_str != dataset_id:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.UNSAFE_OWNERSHIP,
+                    detail_code="cross_dataset_artifact_row",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+
+        if loc_key is not None and location_counts.get(loc_key, 0) > 1:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.DUPLICATE_LOCATION,
+                    detail_code="duplicate_artifact_location",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+
+        try:
+            safe_rel = ensure_safe_relative_path(art.relative_path)
+            target = resolve_contained_path(layout.root, safe_rel)
+        except UnsafePathError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.UNSAFE_PATH,
+                    detail_code="unsafe_path_or_symlink",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+        except PermissionError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.INACCESSIBLE,
+                    detail_code="path_inaccessible",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+        except OSError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.INACCESSIBLE,
+                    detail_code="path_resolution_os_error",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+
+        if not _matches_category_owned_location(
+            category=category,
+            dataset_id=dataset_id,
+            artifact_id=art_id_str,
+            rel_posix=safe_rel.as_posix(),
+        ):
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.UNSAFE_OWNERSHIP,
+                    detail_code="unexpected_artifact_location",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+
+        try:
+            _assert_no_case_collision(layout.root, safe_rel)
+        except StateConflictError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.UNSAFE_OWNERSHIP,
+                    detail_code="case_collision",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+        except PermissionError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.INACCESSIBLE,
+                    detail_code="directory_inaccessible",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+        except OSError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.INACCESSIBLE,
+                    detail_code="directory_inspection_error",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+
+        try:
+            if target.is_symlink() or target.is_junction():
+                results.append(
+                    ArtifactOwnershipCheck(
+                        artifact_id=art_id_str,
+                        dataset_id=art_ds_str,
+                        category=art.category,
+                        relative_path=art.relative_path,
+                        sha256_hex=art.sha256_hex,
+                        registered_byte_size=art.byte_size,
+                        observed_byte_size=None,
+                        safety_status=ArtifactSafetyStatus.UNSAFE_PATH,
+                        detail_code="symlink_or_junction",
+                        reserved_future_category=reserved_cat,
+                    )
+                )
+                continue
+            lstat_res = os.lstat(target)
+        except FileNotFoundError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.MISSING,
+                    detail_code="file_missing",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+        except NotADirectoryError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.UNSUPPORTED_OBJECT,
+                    detail_code="non_directory_parent",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+        except PermissionError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.INACCESSIBLE,
+                    detail_code="stat_inaccessible",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+        except OSError:
+            results.append(
+                ArtifactOwnershipCheck(
+                    artifact_id=art_id_str,
+                    dataset_id=art_ds_str,
+                    category=art.category,
+                    relative_path=art.relative_path,
+                    sha256_hex=art.sha256_hex,
+                    registered_byte_size=art.byte_size,
+                    observed_byte_size=None,
+                    safety_status=ArtifactSafetyStatus.INACCESSIBLE,
+                    detail_code="stat_os_error",
+                    reserved_future_category=reserved_cat,
+                )
+            )
+            continue
+
+        if stat.S_ISLNK(lstat_res.st_mode):
+            status = ArtifactSafetyStatus.UNSAFE_PATH
+            detail = "symlink_or_junction"
+            observed: int | None = None
+        elif not stat.S_ISREG(lstat_res.st_mode):
+            status = ArtifactSafetyStatus.UNSUPPORTED_OBJECT
+            detail = "non_regular_file_object"
+            observed = None
+        elif lstat_res.st_nlink > 1:
+            status = ArtifactSafetyStatus.UNSAFE_OWNERSHIP
+            detail = "multiple_hard_links"
+            observed = int(lstat_res.st_size)
+        elif lstat_res.st_size != art.byte_size:
+            status = ArtifactSafetyStatus.SIZE_MISMATCH
+            detail = "byte_size_mismatch"
+            observed = int(lstat_res.st_size)
+        else:
+            status = ArtifactSafetyStatus.PRESENT
+            detail = "verified_presence"
+            observed = int(lstat_res.st_size)
+
+        results.append(
+            ArtifactOwnershipCheck(
+                artifact_id=art_id_str,
+                dataset_id=art_ds_str,
+                category=art.category,
+                relative_path=art.relative_path,
+                sha256_hex=art.sha256_hex,
+                registered_byte_size=art.byte_size,
+                observed_byte_size=observed,
+                safety_status=status,
+                detail_code=detail,
+                reserved_future_category=reserved_cat,
+            )
+        )
+
+    return tuple(results)

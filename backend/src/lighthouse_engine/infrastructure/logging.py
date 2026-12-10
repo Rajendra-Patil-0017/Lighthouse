@@ -51,6 +51,11 @@ CONTROLLED_STAGES: frozenset[str] = frozenset(
         "materialization",
         "preview",
         "worker",
+        "deletion_planning",
+        "deletion_authorization",
+        "deletion_execution",
+        "deletion_recovery",
+        "deletion_status",
     }
 )
 CONTROLLED_STATUSES: frozenset[str] = frozenset(
@@ -70,6 +75,18 @@ CONTROLLED_STATUSES: frozenset[str] = frozenset(
         "materialized",
         "reused",
         "timed_out",
+        "planned",
+        "blocked",
+        "authorized",
+        "staging",
+        "staged",
+        "metadata_committed",
+        "purging",
+        "completed",
+        "rollback_pending",
+        "rolled_back",
+        "recovery_blocked",
+        "pending",
     }
 )
 CONTROLLED_FORMATS: frozenset[str] = frozenset({"csv", "xlsx", "parquet", "json"})

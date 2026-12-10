@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from lighthouse_engine.config import AppConfig
 from lighthouse_engine.domain.connectors import CONNECTOR_VERSION, ConnectorConfig
+from lighthouse_engine.domain.deletion import DeletionOperationStatus
 from lighthouse_engine.domain.identifiers import DatasetId, MaterializationId, SnapshotId
 from lighthouse_engine.domain.metadata import (
     DEFAULT_SORT_ORDER,
@@ -22,6 +23,8 @@ from lighthouse_engine.domain.metadata import (
 )
 from lighthouse_engine.errors import (
     DataIntegrityError,
+    DeletionInProgressError,
+    DeletionRecoveryBlockedError,
     InvalidInputError,
     ResourceNotFoundError,
     ServiceUnavailableError,
@@ -31,6 +34,8 @@ from lighthouse_engine.infrastructure.database import (
     ConnectorMaterializationRecord,
     DbSessionFactory,
     MaterializationSummaryRow,
+    get_active_deletion_for_dataset_tx,
+    get_active_deletion_statuses_by_dataset_tx,
     get_dataset_detail_bundle_tx,
     get_materialization_detail_bundle_tx,
     get_snapshot_detail_bundle_tx,
@@ -95,6 +100,7 @@ class MaterializationSummaryView:
     completed_at_utc: dt.datetime
     integrity_status: ArtifactIntegrityStatus
     integrity_check_level: IntegrityVerificationLevel
+    active_deletion_status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +152,7 @@ class DatasetSummaryView:
     latest_successful_materialization: LatestSuccessfulMaterializationRefView | None
     integrity_status: ArtifactIntegrityStatus
     integrity_check_level: IntegrityVerificationLevel
+    active_deletion_status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +184,7 @@ class DatasetDetailView:
     latest_successful_materialization: LatestSuccessfulMaterializationRefView | None
     latest_successful_integrity_status: ArtifactIntegrityStatus
     latest_successful_integrity_level: IntegrityVerificationLevel
+    active_deletion_status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +205,7 @@ class SnapshotHistoryItemView:
     latest_successful_materialization_id: str | None
     integrity_status: ArtifactIntegrityStatus
     integrity_check_level: IntegrityVerificationLevel
+    active_deletion_status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -698,8 +707,13 @@ def list_datasets_registry(
     )
 
     rows, has_more = list_datasets_page_tx(sf, limit=norm_limit, cursor=decoded_cursor)
+    active_del_map = get_active_deletion_statuses_by_dataset_tx(
+        sf, [r.dataset.id.value for r in rows]
+    )
     items: list[DatasetSummaryView] = []
     for row in rows:
+        ds_val = row.dataset.id.value
+        active_del_status = active_del_map.get(ds_val)
         snap = row.latest_snapshot
         snap_brief = (
             SnapshotBriefView(
@@ -725,20 +739,27 @@ def list_datasets_registry(
         )
         items.append(
             DatasetSummaryView(
-                dataset_id=row.dataset.id.value,
+                dataset_id=ds_val,
                 name=row.dataset.name,
                 created_at_utc=row.dataset.created_at_utc,
                 updated_at_utc=row.dataset.updated_at_utc,
                 snapshot_count=row.snapshot_count,
                 successful_materialization_count=row.successful_materialization_count,
                 latest_source_snapshot=snap_brief,
-                latest_source_processing_status=_derive_processing_status(
-                    row.latest_snapshot_attempt
+                latest_source_processing_status=(
+                    ProcessingStatus.UNAVAILABLE
+                    if active_del_status is not None
+                    else _derive_processing_status(row.latest_snapshot_attempt)
                 ),
                 latest_source_attempt=attempt_view,
                 latest_successful_materialization=succ_ref,
-                integrity_status=ArtifactIntegrityStatus.NOT_CHECKED,
+                integrity_status=(
+                    ArtifactIntegrityStatus.UNAVAILABLE
+                    if active_del_status is not None
+                    else ArtifactIntegrityStatus.NOT_CHECKED
+                ),
                 integrity_check_level=IntegrityVerificationLevel.NONE,
+                active_deletion_status=active_del_status,
             )
         )
 
@@ -790,6 +811,26 @@ def get_dataset_detail(
         if snap is not None
         else None
     )
+
+    active_del = get_active_deletion_for_dataset_tx(sf, bundle.dataset.id)
+    if active_del is not None:
+        return DatasetDetailView(
+            dataset_id=bundle.dataset.id.value,
+            name=bundle.dataset.name,
+            created_at_utc=bundle.dataset.created_at_utc,
+            updated_at_utc=bundle.dataset.updated_at_utc,
+            snapshot_count=bundle.snapshot_count,
+            successful_materialization_count=bundle.successful_materialization_count,
+            latest_source_snapshot=snap_brief,
+            latest_source_processing_status=ProcessingStatus.UNAVAILABLE,
+            latest_source_integrity_status=ArtifactIntegrityStatus.UNAVAILABLE,
+            latest_source_integrity_level=IntegrityVerificationLevel.NONE,
+            latest_source_attempt=None,
+            latest_successful_materialization=None,
+            latest_successful_integrity_status=ArtifactIntegrityStatus.UNAVAILABLE,
+            latest_successful_integrity_level=IntegrityVerificationLevel.NONE,
+            active_deletion_status=str(active_del.status),
+        )
 
     if snap is not None:
         src_int, src_lvl = inspect_artifact_level1_presence(
@@ -895,6 +936,7 @@ def list_dataset_snapshots(
             "Requested dataset was not found.",
             context={"entity_type": "dataset"},
         )
+    _raise_if_dataset_unavailable_for_deletion(sf, dataset_id)
 
     items = tuple(
         SnapshotHistoryItemView(
@@ -958,6 +1000,28 @@ def get_snapshot_detail(
         )
     if bundle.dataset is None or bundle.snapshot.dataset_id != bundle.dataset.id:
         raise DataIntegrityError("Source snapshot parent dataset ownership metadata is missing.")
+
+    active_del = get_active_deletion_for_dataset_tx(sf, bundle.snapshot.dataset_id)
+    if active_del is not None:
+        return SnapshotDetailView(
+            snapshot_id=bundle.snapshot.id.value,
+            dataset_id=bundle.snapshot.dataset_id.value,
+            dataset_name=bundle.dataset.name,
+            source_artifact_id=bundle.snapshot.source_artifact_id.value,
+            original_filename=bundle.snapshot.original_filename,
+            source_format=bundle.snapshot.source_format,
+            byte_size=bundle.snapshot.byte_size,
+            sha256_hex=bundle.snapshot.sha256_hex,
+            created_at_utc=bundle.snapshot.created_at_utc,
+            processing_status=ProcessingStatus.UNAVAILABLE,
+            attempt_count=bundle.attempt_count,
+            succeeded_count=bundle.succeeded_count,
+            failed_count=bundle.failed_count,
+            source_integrity_status=ArtifactIntegrityStatus.UNAVAILABLE,
+            source_integrity_level=IntegrityVerificationLevel.NONE,
+            latest_attempt=None,
+            latest_successful_materialization=None,
+        )
 
     src_int, src_lvl = inspect_artifact_level1_presence(
         config.layout.root,
@@ -1071,6 +1135,8 @@ def list_snapshot_materializations(
                 context={"entity_type": "source_snapshot"},
             )
         dataset_id = snap_bundle.snapshot.dataset_id.value
+    if dataset_id:
+        _raise_if_dataset_unavailable_for_deletion(sf, DatasetId(dataset_id))
 
     next_cursor: str | None = None
     if has_more and rows:
@@ -1126,6 +1192,43 @@ def get_materialization_detail(
         if mat.status == "succeeded"
         else None
     )
+
+    active_del = get_active_deletion_for_dataset_tx(sf, mat.dataset_id)
+    if active_del is not None:
+        is_success_del = mat.status == "succeeded"
+        return MaterializationDetailView(
+            materialization_id=mat.id.value,
+            source_snapshot_id=mat.source_snapshot_id.value,
+            dataset_id=mat.dataset_id.value,
+            source_artifact_id=mat.source_artifact_id.value,
+            source_sha256_hex=mat.source_sha256_hex,
+            status="succeeded" if is_success_del else "failed",
+            processing_status=ProcessingStatus.UNAVAILABLE,
+            connector_version=mat.connector_version,
+            canonical_version=mat.canonical_version,
+            source_format=mat.source_format,
+            config_fingerprint=mat.config_fingerprint,
+            connector_config=cfg_dict,
+            schema_fingerprint=mat.schema_fingerprint if is_success_del else None,
+            derived_artifact_id=(
+                mat.derived_artifact_id.value
+                if is_success_del and mat.derived_artifact_id is not None
+                else None
+            ),
+            derived_byte_size=mat.derived_byte_size if is_success_del else None,
+            derived_sha256_hex=mat.derived_sha256_hex if is_success_del else None,
+            row_count=mat.row_count if is_success_del else None,
+            column_count=mat.column_count if is_success_del else None,
+            error_code=mat.error_code if not is_success_del else None,
+            diagnostics=diag_view,
+            provenance=prov_dict,
+            created_at_utc=mat.created_at_utc,
+            completed_at_utc=mat.completed_at_utc,
+            source_integrity_status=ArtifactIntegrityStatus.UNAVAILABLE,
+            source_integrity_level=IntegrityVerificationLevel.NONE,
+            derived_integrity_status=ArtifactIntegrityStatus.UNAVAILABLE,
+            derived_integrity_level=IntegrityVerificationLevel.NONE,
+        )
 
     src_int, src_lvl = inspect_artifact_level1_presence(
         config.layout.root,
@@ -1329,6 +1432,22 @@ def parse_registered_schema_metadata(
     )
 
 
+def _raise_if_dataset_unavailable_for_deletion(
+    sf: DbSessionFactory,
+    dataset_id: DatasetId,
+) -> None:
+    active_del = get_active_deletion_for_dataset_tx(sf, dataset_id)
+    if active_del is not None:
+        if active_del.status == DeletionOperationStatus.RECOVERY_BLOCKED:
+            raise DeletionRecoveryBlockedError(
+                "Dataset has an unresolved deletion recovery operation."
+            )
+        raise DeletionInProgressError(
+            "Dataset is currently undergoing deletion and is unavailable.",
+            context={"status": str(active_del.status)},
+        )
+
+
 def get_materialization_schema(
     session_factory: DbSessionFactory | None,
     *,
@@ -1342,6 +1461,7 @@ def get_materialization_schema(
             "Requested materialization was not found.",
             context={"entity_type": "materialization"},
         )
+    _raise_if_dataset_unavailable_for_deletion(sf, mat.dataset_id)
     base_schema = parse_registered_schema_metadata(mat)
     prov_summary = _validate_provenance_json(mat.provenance_json, source_format=mat.source_format)
     return RegisteredSchemaView(

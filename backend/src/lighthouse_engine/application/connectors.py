@@ -22,12 +22,20 @@ from lighthouse_engine.domain.connectors import (
     WorkbookDiscovery,
     WorksheetDescriptor,
 )
-from lighthouse_engine.domain.identifiers import ArtifactId, MaterializationId, SnapshotId
+from lighthouse_engine.domain.deletion import DeletionOperationStatus
+from lighthouse_engine.domain.identifiers import (
+    ArtifactId,
+    DatasetId,
+    MaterializationId,
+    SnapshotId,
+)
 from lighthouse_engine.errors import (
     ConnectorBusyError,
     ConnectorSelectionRequiredError,
     ConnectorValidationError,
     DataIntegrityError,
+    DeletionInProgressError,
+    DeletionRecoveryBlockedError,
     IngestionBusyError,
     LighthouseError,
     ResourceNotFoundError,
@@ -44,6 +52,8 @@ from lighthouse_engine.infrastructure.connectors import (
 from lighthouse_engine.infrastructure.database import (
     DbSessionFactory,
     commit_materialization_bundle_tx,
+    get_active_deletion_for_dataset_tx,
+    has_recovery_blocked_deletion_tx,
     lookup_committed_materialization_by_id_tx,
     lookup_snapshot_by_id_tx,
     lookup_succeeded_materialization_tx,
@@ -119,6 +129,28 @@ class MaterializationReceipt:
     created_at_utc: dt.datetime
 
 
+def _assert_connector_dataset_available(
+    session_factory: DbSessionFactory,
+    dataset_id: DatasetId,
+    *,
+    is_mutation: bool,
+) -> None:
+    if is_mutation and has_recovery_blocked_deletion_tx(session_factory):
+        raise DeletionRecoveryBlockedError(
+            "An unresolved deletion recovery operation blocks connector materialization."
+        )
+    active_del = get_active_deletion_for_dataset_tx(session_factory, dataset_id)
+    if active_del is not None:
+        if active_del.status == DeletionOperationStatus.RECOVERY_BLOCKED:
+            raise DeletionRecoveryBlockedError(
+                "Dataset has an unresolved deletion recovery operation."
+            )
+        raise DeletionInProgressError(
+            "Dataset is currently undergoing deletion and is unavailable.",
+            context={"status": str(active_del.status)},
+        )
+
+
 def _trigger_fault(fault_hook: Callable[[str], None] | None, boundary: str) -> None:
     if fault_hook is not None:
         fault_hook(boundary)
@@ -154,6 +186,7 @@ def discover_snapshot_connector_info(
                 "Requested source snapshot was not found.",
                 context={"entity_type": "source_snapshot"},
             )
+        _assert_connector_dataset_available(session_factory, ds.id, is_mutation=False)
 
         with open_verified_source_snapshot(
             config,
@@ -300,6 +333,7 @@ def execute_materialization_sync(
                 "Requested source snapshot was not found.",
                 context={"entity_type": "source_snapshot"},
             )
+        _assert_connector_dataset_available(session_factory, ds.id, is_mutation=True)
         if snap.source_format != connector_config.source_format:
             raise ConnectorValidationError(
                 "Connector source_format does not match target source snapshot format.",

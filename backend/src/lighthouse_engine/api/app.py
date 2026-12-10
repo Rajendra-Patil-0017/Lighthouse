@@ -122,6 +122,9 @@ def create_app(
     app.state.storage_integrity_ok = True
     app.state.last_reconciliation = None
     app.state.mutation_token = secrets.token_urlsafe(32)
+    app.state.deletion_signing_secret = secrets.token_bytes(
+        resolved_config.deletion_policy.signing_secret_bytes
+    )
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(resolved_config.allowed_hosts))
     if resolved_config.cors_allowed_origins:

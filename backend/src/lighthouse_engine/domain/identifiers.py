@@ -102,3 +102,10 @@ class MaterializationId(_OpaqueId):
     """Opaque validated connector materialization identifier."""
 
     _kind: str = "materialization"
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionOperationId(_OpaqueId):
+    """Opaque validated dataset deletion operation identifier."""
+
+    _kind: str = "deletion_operation"

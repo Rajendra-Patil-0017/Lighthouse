@@ -277,6 +277,101 @@ class PreviewResourcePolicy:
                 )
 
 
+@dataclass(frozen=True, slots=True)
+class StructuralProfilingPolicy:
+    """Validated resource bounds for internal full-dataset structural profiling."""
+
+    max_parquet_bytes: int = 134_217_728
+    max_rows: int = 250_000
+    max_columns: int = 256
+    max_cells: int = 5_000_000
+    max_marker_entries: int = 32
+    max_marker_utf8_bytes: int = 64
+    max_diagnostics: int = 32
+    max_serialized_result_bytes: int = 1_048_576
+    polars_max_threads: int = 2
+
+    def __post_init__(self) -> None:
+        int_checks = (
+            ("max_parquet_bytes", self.max_parquet_bytes, 1_024),
+            ("max_rows", self.max_rows, 1),
+            ("max_columns", self.max_columns, 1),
+            ("max_cells", self.max_cells, 1),
+            ("max_marker_entries", self.max_marker_entries, 1),
+            ("max_marker_utf8_bytes", self.max_marker_utf8_bytes, 1),
+            ("max_diagnostics", self.max_diagnostics, 1),
+            ("max_serialized_result_bytes", self.max_serialized_result_bytes, 1_024),
+            ("polars_max_threads", self.polars_max_threads, 1),
+        )
+        for name, val, min_val in int_checks:
+            if isinstance(val, bool) or not isinstance(val, int) or val < min_val:
+                raise InvalidConfigurationError(
+                    f"StructuralProfilingPolicy.{name} must be >= {min_val}.",
+                    context={"field": name},
+                )
+        if self.max_rows > 250_000:
+            raise InvalidConfigurationError(
+                "StructuralProfilingPolicy.max_rows cannot exceed canonical connector bounds.",
+            )
+        if self.max_columns > 256:
+            raise InvalidConfigurationError(
+                "StructuralProfilingPolicy.max_columns cannot exceed canonical connector bounds.",
+            )
+        if self.max_cells > 5_000_000:
+            raise InvalidConfigurationError(
+                "StructuralProfilingPolicy.max_cells cannot exceed canonical connector bounds.",
+            )
+        if self.max_parquet_bytes > 134_217_728:
+            raise InvalidConfigurationError(
+                "StructuralProfilingPolicy.max_parquet_bytes cannot exceed 128 MiB.",
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionPlanningPolicy:
+    """Bounds and confirmation-token parameters for Part 2.4.1 deletion planning."""
+
+    plan_version: str = "1"
+    token_version: int = 1
+    confirmation_token_ttl_seconds: int = 600
+    max_dependency_records: int = 10_000
+    max_public_warnings: int = 32
+    max_public_blockers: int = 32
+    max_confirmation_token_length: int = 512
+    signing_secret_bytes: int = 32
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.plan_version, str)
+            or not self.plan_version.strip()
+            or len(self.plan_version) > 16
+        ):
+            raise InvalidConfigurationError(
+                "DeletionPlanningPolicy.plan_version must be a non-empty string.",
+                context={"field": "plan_version"},
+            )
+        int_checks = (
+            ("token_version", self.token_version, 1, 10),
+            (
+                "confirmation_token_ttl_seconds",
+                self.confirmation_token_ttl_seconds,
+                1,
+                86_400,
+            ),
+            ("max_dependency_records", self.max_dependency_records, 1, 1_000_000),
+            ("max_public_warnings", self.max_public_warnings, 1, 256),
+            ("max_public_blockers", self.max_public_blockers, 1, 256),
+            ("max_confirmation_token_length", self.max_confirmation_token_length, 128, 2_048),
+            ("signing_secret_bytes", self.signing_secret_bytes, 32, 128),
+        )
+        for name, val, min_val, max_val in int_checks:
+            if isinstance(val, bool) or not isinstance(val, int) or not (min_val <= val <= max_val):
+                raise InvalidConfigurationError(
+                    f"DeletionPlanningPolicy.{name} must be between {min_val} and {max_val}.",
+                    context={"field": name},
+                )
+
+
 def default_workspace_root(
     *,
     system_name: str | None = None,
@@ -344,6 +439,8 @@ class AppConfig:
     ingestion_policy: IngestionPolicy = field(default_factory=IngestionPolicy)
     connector_policy: ConnectorResourcePolicy = field(default_factory=ConnectorResourcePolicy)
     preview_policy: PreviewResourcePolicy = field(default_factory=PreviewResourcePolicy)
+    deletion_policy: DeletionPlanningPolicy = field(default_factory=DeletionPlanningPolicy)
+    profiling_policy: StructuralProfilingPolicy = field(default_factory=StructuralProfilingPolicy)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace_root, Path):
@@ -394,6 +491,8 @@ class AppConfig:
         ingestion_policy: IngestionPolicy | None = None,
         connector_policy: ConnectorResourcePolicy | None = None,
         preview_policy: PreviewResourcePolicy | None = None,
+        deletion_policy: DeletionPlanningPolicy | None = None,
+        profiling_policy: StructuralProfilingPolicy | None = None,
         env: Mapping[str, str] | None = None,
     ) -> AppConfig:
         """Construct configuration from explicit override, LIGHTHOUSE_WORKSPACE, or OS default."""
@@ -420,6 +519,8 @@ class AppConfig:
             ingestion_policy=ingestion_policy or IngestionPolicy(),
             connector_policy=connector_policy or ConnectorResourcePolicy(),
             preview_policy=preview_policy or PreviewResourcePolicy(),
+            deletion_policy=deletion_policy or DeletionPlanningPolicy(),
+            profiling_policy=profiling_policy or StructuralProfilingPolicy(),
         )
 
     def initialize_workspace(self) -> WorkspaceLayout:

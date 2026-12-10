@@ -46,6 +46,20 @@ class ErrorCode(StrEnum):
     # Part 2.3.2 bounded canonical data previews
     PREVIEW_BUSY = "PREVIEW_BUSY"
 
+    # Part 2.4.1 non-destructive dataset deletion planning & authorization
+    DELETION_BUSY = "DELETION_BUSY"
+    DELETION_BLOCKED = "DELETION_BLOCKED"
+    STALE_DELETION_PLAN = "STALE_DELETION_PLAN"
+    INVALID_DELETION_AUTHORIZATION = "INVALID_DELETION_AUTHORIZATION"
+
+    # Part 2.4.2 crash-safe dataset deletion execution & journal recovery
+    DELETION_RECOVERY_BLOCKED = "DELETION_RECOVERY_BLOCKED"
+    DELETION_IN_PROGRESS = "DELETION_IN_PROGRESS"
+    DELETION_AUTHORIZATION_CONSUMED = "DELETION_AUTHORIZATION_CONSUMED"
+
+    # Part 3.1.1 structural profiling
+    PROFILING_RESOURCE_LIMIT_EXCEEDED = "PROFILING_RESOURCE_LIMIT_EXCEEDED"
+
 
 class LighthouseError(Exception):
     """Base application error separating public safe payloads from internal detail."""
@@ -243,3 +257,51 @@ class PreviewBusyError(LighthouseError):
     """Raised when another active preview or workspace operation prevents starting preview."""
 
     default_code = ErrorCode.PREVIEW_BUSY
+
+
+class DeletionBusyError(LighthouseError):
+    """Raised when another active workspace operation blocks deletion planning."""
+
+    default_code = ErrorCode.DELETION_BUSY
+
+
+class DeletionBlockedError(LighthouseError):
+    """Raised when deletion planning identifies safety, ownership, or limit blockers."""
+
+    default_code = ErrorCode.DELETION_BLOCKED
+
+
+class StaleDeletionPlanError(LighthouseError):
+    """Raised when dataset state changed since the presented deletion plan fingerprint."""
+
+    default_code = ErrorCode.STALE_DELETION_PLAN
+
+
+class InvalidDeletionAuthorizationError(LighthouseError):
+    """Raised when a deletion confirmation token or request authorization fails checks."""
+
+    default_code = ErrorCode.INVALID_DELETION_AUTHORIZATION
+
+
+class DeletionRecoveryBlockedError(LighthouseError):
+    """Raised when an unresolved deletion recovery operation blocks conflicting mutations."""
+
+    default_code = ErrorCode.DELETION_RECOVERY_BLOCKED
+
+
+class DeletionInProgressError(LighthouseError):
+    """Raised when an active deletion operation renders the dataset temporarily unavailable."""
+
+    default_code = ErrorCode.DELETION_IN_PROGRESS
+
+
+class DeletionAuthorizationConsumedError(LighthouseError):
+    """Raised when a single-use deletion confirmation nonce has already been consumed."""
+
+    default_code = ErrorCode.DELETION_AUTHORIZATION_CONSUMED
+
+
+class ProfilingResourceLimitError(LighthouseError):
+    """Raised before partial structural profiling can return misleading full coverage."""
+
+    default_code = ErrorCode.PROFILING_RESOURCE_LIMIT_EXCEEDED

@@ -22,12 +22,21 @@ from lighthouse_engine.domain.models import (
     is_terminal_status,
     require_valid_transition,
 )
+from lighthouse_engine.domain.profiling import (
+    ColumnStructuralProfile,
+    DatasetStructuralSummary,
+    ProfilingCoverage,
+    StructuralProfileResult,
+    StructuralProfilingConfiguration,
+)
 
 __all__ = [
     "ALLOWED_EXECUTION_TRANSITIONS",
     "ApprovalStatus",
     "ArtifactId",
     "ContractSeverity",
+    "ColumnStructuralProfile",
+    "DatasetStructuralSummary",
     "DatasetId",
     "ExecutionId",
     "ExecutionStatus",
@@ -35,7 +44,10 @@ __all__ = [
     "PipelineVersionId",
     "PipelineVersionRef",
     "SnapshotId",
+    "ProfilingCoverage",
     "SourceSnapshotRef",
+    "StructuralProfileResult",
+    "StructuralProfilingConfiguration",
     "TERMINAL_EXECUTION_STATUSES",
     "can_transition",
     "ensure_utc_datetime",

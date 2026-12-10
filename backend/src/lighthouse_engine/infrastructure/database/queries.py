@@ -10,6 +10,10 @@ from typing import Any
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
+from lighthouse_engine.domain.deletion import (
+    DeletionIssueSeverity,
+    DeletionPlanIssue,
+)
 from lighthouse_engine.domain.identifiers import (
     ArtifactId,
     DatasetId,
@@ -17,11 +21,13 @@ from lighthouse_engine.domain.identifiers import (
     SnapshotId,
 )
 from lighthouse_engine.domain.metadata import PaginationCursor
+from lighthouse_engine.errors import DeletionBlockedError
 from lighthouse_engine.infrastructure.database.engine import DbSessionFactory
 from lighthouse_engine.infrastructure.database.models import (
     ArtifactORM,
     ConnectorMaterializationORM,
     DatasetORM,
+    IngestionRecordORM,
     SourceSnapshotORM,
 )
 from lighthouse_engine.infrastructure.database.repositories import (
@@ -656,4 +662,358 @@ def get_materialization_detail_bundle_tx(
                 if mat.derived_artifact_id is not None
                 else None
             ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionIngestionRef:
+    """Compact ingestion ledger reference discovered for deletion planning."""
+
+    id: str
+    dataset_id: str
+    snapshot_id: str
+    artifact_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionMaterializationRef:
+    """Compact connector materialization reference omitting large JSON payload columns."""
+
+    id: str
+    dataset_id: str
+    source_snapshot_id: str
+    source_artifact_id: str
+    derived_artifact_id: str | None
+    status: str
+    derived_byte_size: int
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetDeletionDependencyBundle:
+    """Authoritative SQLite dependency inventory discovered within a single read transaction."""
+
+    dataset: DatasetRecord
+    source_snapshots: tuple[SourceSnapshotRecord, ...]
+    ingestion_records: tuple[DeletionIngestionRef, ...]
+    materializations: tuple[DeletionMaterializationRef, ...]
+    artifacts: tuple[ArtifactRecord, ...]
+    db_blockers: tuple[DeletionPlanIssue, ...]
+    same_content_other_dataset_artifact_count: int
+
+
+def _chunked_values(values: Sequence[str], size: int = 400) -> list[list[str]]:
+    return [list(values[i : i + size]) for i in range(0, len(values), size)]
+
+
+def _raise_if_dependency_limit_exceeded(current_count: int, max_dependency_records: int) -> None:
+    if current_count > max_dependency_records:
+        raise DeletionBlockedError(
+            "Dataset dependency inventory exceeds maximum bounded inspection limit.",
+            context={
+                "reason": "dependency_limit_exceeded",
+                "max_dependency_records": max_dependency_records,
+            },
+        )
+
+
+def discover_dataset_deletion_dependencies_tx(
+    session_factory: DbSessionFactory,
+    dataset_id: DatasetId,
+    *,
+    max_dependency_records: int,
+) -> DatasetDeletionDependencyBundle | None:
+    """Discover all dataset dependencies across SQLite tables with strict bounds."""
+    ds_str = str(dataset_id)
+    with session_factory() as session:
+        dataset = get_dataset(session, dataset_id)
+        if dataset is None:
+            return None
+
+        artifact_map: dict[str, ArtifactRecord] = {}
+        owned_art_stmt = (
+            select(ArtifactORM)
+            .where(ArtifactORM.dataset_id == ds_str)
+            .order_by(ArtifactORM.id.asc())
+            .limit(max_dependency_records + 1)
+        )
+        for art_row in session.scalars(owned_art_stmt).all():
+            rec = _to_artifact_record(art_row)
+            artifact_map[str(rec.id)] = rec
+        _raise_if_dependency_limit_exceeded(len(artifact_map), max_dependency_records)
+
+        owned_art_ids = list(artifact_map.keys())
+        snapshot_map: dict[str, SourceSnapshotRecord] = {}
+        for snap_row in session.scalars(
+            select(SourceSnapshotORM)
+            .where(SourceSnapshotORM.dataset_id == ds_str)
+            .order_by(SourceSnapshotORM.id.asc())
+            .limit(max_dependency_records + 1)
+        ).all():
+            snap_rec = _to_snapshot_record(snap_row)
+            snapshot_map[str(snap_rec.id)] = snap_rec
+        _raise_if_dependency_limit_exceeded(
+            len(artifact_map) + len(snapshot_map),
+            max_dependency_records,
+        )
+
+        for chunk in _chunked_values(owned_art_ids):
+            for snap_row in session.scalars(
+                select(SourceSnapshotORM).where(SourceSnapshotORM.source_artifact_id.in_(chunk))
+            ).all():
+                snap_rec = _to_snapshot_record(snap_row)
+                snapshot_map.setdefault(str(snap_rec.id), snap_rec)
+                _raise_if_dependency_limit_exceeded(
+                    len(artifact_map) + len(snapshot_map),
+                    max_dependency_records,
+                )
+
+        snapshot_ids = list(snapshot_map.keys())
+        ingestion_map: dict[str, DeletionIngestionRef] = {}
+
+        def _collect_ingestion(stmt: Any) -> None:
+            for row in session.execute(stmt).all():
+                ref = DeletionIngestionRef(
+                    id=str(row.id),
+                    dataset_id=str(row.dataset_id),
+                    snapshot_id=str(row.snapshot_id),
+                    artifact_id=str(row.artifact_id),
+                )
+                ingestion_map.setdefault(ref.id, ref)
+                _raise_if_dependency_limit_exceeded(
+                    len(artifact_map) + len(snapshot_map) + len(ingestion_map),
+                    max_dependency_records,
+                )
+
+        _collect_ingestion(
+            select(
+                IngestionRecordORM.id,
+                IngestionRecordORM.dataset_id,
+                IngestionRecordORM.snapshot_id,
+                IngestionRecordORM.artifact_id,
+            )
+            .where(IngestionRecordORM.dataset_id == ds_str)
+            .order_by(IngestionRecordORM.id.asc())
+            .limit(max_dependency_records + 1)
+        )
+        for chunk in _chunked_values(snapshot_ids):
+            _collect_ingestion(
+                select(
+                    IngestionRecordORM.id,
+                    IngestionRecordORM.dataset_id,
+                    IngestionRecordORM.snapshot_id,
+                    IngestionRecordORM.artifact_id,
+                ).where(IngestionRecordORM.snapshot_id.in_(chunk))
+            )
+        for chunk in _chunked_values(owned_art_ids):
+            _collect_ingestion(
+                select(
+                    IngestionRecordORM.id,
+                    IngestionRecordORM.dataset_id,
+                    IngestionRecordORM.snapshot_id,
+                    IngestionRecordORM.artifact_id,
+                ).where(IngestionRecordORM.artifact_id.in_(chunk))
+            )
+
+        mat_map: dict[str, DeletionMaterializationRef] = {}
+
+        def _collect_materializations(stmt: Any) -> None:
+            for row in session.execute(stmt).all():
+                mref = DeletionMaterializationRef(
+                    id=str(row.id),
+                    dataset_id=str(row.dataset_id),
+                    source_snapshot_id=str(row.source_snapshot_id),
+                    source_artifact_id=str(row.source_artifact_id),
+                    derived_artifact_id=(
+                        str(row.derived_artifact_id)
+                        if row.derived_artifact_id is not None
+                        else None
+                    ),
+                    status=str(row.status),
+                    derived_byte_size=int(row.derived_byte_size),
+                )
+                mat_map.setdefault(mref.id, mref)
+                _raise_if_dependency_limit_exceeded(
+                    len(artifact_map) + len(snapshot_map) + len(ingestion_map) + len(mat_map),
+                    max_dependency_records,
+                )
+
+        mat_cols = (
+            ConnectorMaterializationORM.id,
+            ConnectorMaterializationORM.dataset_id,
+            ConnectorMaterializationORM.source_snapshot_id,
+            ConnectorMaterializationORM.source_artifact_id,
+            ConnectorMaterializationORM.derived_artifact_id,
+            ConnectorMaterializationORM.status,
+            ConnectorMaterializationORM.derived_byte_size,
+        )
+        _collect_materializations(
+            select(*mat_cols)
+            .where(ConnectorMaterializationORM.dataset_id == ds_str)
+            .order_by(ConnectorMaterializationORM.id.asc())
+            .limit(max_dependency_records + 1)
+        )
+        for chunk in _chunked_values(snapshot_ids):
+            _collect_materializations(
+                select(*mat_cols).where(ConnectorMaterializationORM.source_snapshot_id.in_(chunk))
+            )
+        for chunk in _chunked_values(owned_art_ids):
+            _collect_materializations(
+                select(*mat_cols).where(
+                    or_(
+                        ConnectorMaterializationORM.source_artifact_id.in_(chunk),
+                        ConnectorMaterializationORM.derived_artifact_id.in_(chunk),
+                    )
+                )
+            )
+
+        referenced_missing_art_ids: list[str] = []
+        for snap_rec in snapshot_map.values():
+            sid_str = str(snap_rec.source_artifact_id)
+            if sid_str not in artifact_map:
+                referenced_missing_art_ids.append(sid_str)
+        for ing in ingestion_map.values():
+            if ing.artifact_id not in artifact_map:
+                referenced_missing_art_ids.append(ing.artifact_id)
+        for mref in mat_map.values():
+            if mref.source_artifact_id not in artifact_map:
+                referenced_missing_art_ids.append(mref.source_artifact_id)
+            if (
+                mref.derived_artifact_id is not None
+                and mref.derived_artifact_id not in artifact_map
+            ):
+                referenced_missing_art_ids.append(mref.derived_artifact_id)
+
+        for chunk in _chunked_values(sorted(set(referenced_missing_art_ids))):
+            for art_row in session.scalars(
+                select(ArtifactORM).where(ArtifactORM.id.in_(chunk))
+            ).all():
+                rec = _to_artifact_record(art_row)
+                artifact_map[str(rec.id)] = rec
+                _raise_if_dependency_limit_exceeded(
+                    len(artifact_map) + len(snapshot_map) + len(ingestion_map) + len(mat_map),
+                    max_dependency_records,
+                )
+
+        # Also check whether another dataset's artifact row collides on exact relative_path
+        rel_paths = sorted({art.relative_path for art in artifact_map.values()})
+        for chunk in _chunked_values(rel_paths):
+            for other_art_row in session.scalars(
+                select(ArtifactORM).where(
+                    ArtifactORM.dataset_id != ds_str,
+                    ArtifactORM.relative_path.in_(chunk),
+                )
+            ).all():
+                rec = _to_artifact_record(other_art_row)
+                artifact_map[str(rec.id)] = rec
+
+        # Count unrelated artifacts in other datasets with the same SHA-256 (non-blocking)
+        same_content_other_count = 0
+        owned_hashes = sorted(
+            {art.sha256_hex for art in artifact_map.values() if str(art.dataset_id) == ds_str}
+        )
+        for chunk in _chunked_values(owned_hashes):
+            cnt = session.scalar(
+                select(func.count(ArtifactORM.id)).where(
+                    ArtifactORM.dataset_id != ds_str,
+                    ArtifactORM.sha256_hex.in_(chunk),
+                )
+            )
+            same_content_other_count += int(cnt or 0)
+
+        db_blockers: list[DeletionPlanIssue] = []
+        for art in artifact_map.values():
+            if str(art.dataset_id) != ds_str:
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="CROSS_DATASET_ARTIFACT_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message="Artifact ownership mismatch detected across datasets.",
+                        entity_type="artifact",
+                        artifact_category=art.category,
+                    )
+                )
+        for snap_rec in snapshot_map.values():
+            if str(snap_rec.dataset_id) != ds_str:
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="CROSS_DATASET_SNAPSHOT_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Another dataset's snapshot references an artifact of this dataset."
+                        ),
+                        entity_type="source_snapshot",
+                    )
+                )
+            elif str(snap_rec.source_artifact_id) not in artifact_map:
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="MISSING_SNAPSHOT_ARTIFACT_METADATA",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message="Source snapshot references a missing artifact metadata row.",
+                        entity_type="source_snapshot",
+                    )
+                )
+        for ing in ingestion_map.values():
+            if ing.dataset_id != ds_str:
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="CROSS_DATASET_INGESTION_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Another dataset's ingestion record references this dataset's records."
+                        ),
+                        entity_type="ingestion_record",
+                    )
+                )
+            elif ing.snapshot_id not in snapshot_map or ing.artifact_id not in artifact_map:
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="BROKEN_INGESTION_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Ingestion record references missing snapshot or artifact metadata."
+                        ),
+                        entity_type="ingestion_record",
+                    )
+                )
+        for mref in mat_map.values():
+            if mref.dataset_id != ds_str:
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="CROSS_DATASET_MATERIALIZATION_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Another dataset's materialization references this dataset's records."
+                        ),
+                        entity_type="connector_materialization",
+                    )
+                )
+            elif (
+                mref.source_snapshot_id not in snapshot_map
+                or mref.source_artifact_id not in artifact_map
+                or (
+                    mref.derived_artifact_id is not None
+                    and mref.derived_artifact_id not in artifact_map
+                )
+                or (mref.status == "succeeded" and mref.derived_artifact_id is None)
+            ):
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="BROKEN_MATERIALIZATION_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Connector materialization references missing snapshot or artifact row."
+                        ),
+                        entity_type="connector_materialization",
+                    )
+                )
+
+        return DatasetDeletionDependencyBundle(
+            dataset=dataset,
+            source_snapshots=tuple(sorted(snapshot_map.values(), key=lambda s: str(s.id))),
+            ingestion_records=tuple(sorted(ingestion_map.values(), key=lambda r: r.id)),
+            materializations=tuple(sorted(mat_map.values(), key=lambda m: m.id)),
+            artifacts=tuple(sorted(artifact_map.values(), key=lambda a: str(a.id))),
+            db_blockers=tuple(db_blockers),
+            same_content_other_dataset_artifact_count=same_content_other_count,
         )

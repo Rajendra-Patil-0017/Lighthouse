@@ -38,13 +38,17 @@
 | 2.3.1 | Dataset management foundation & metadata registry | COMPLETE (pending developer review) | Keyset-paginated dataset registry, snapshot/materialization histories, ordered registered schema API, O(1) SQLite window queries, Level 1 presence isolation, strict persisted JSON validation, and cross-origin metadata read protection. See [DATASET_MANAGEMENT.md](architecture/DATASET_MANAGEMENT.md). |
 | 2.3.2 | Bounded data preview engine | COMPLETE (pending developer review) | Explicit materialization previews (`GET /api/v1/materializations/{materialization_id}/preview`), single-pass Level 2 verified staging (`copy_verified_file_to_destination`), literal `pl.nth` Parquet scanning, UTF-8 boundary-safe truncation, authoritative O(log R) source-row mapping, 1 MiB JSON response budgeting, and supervised worker timeouts/cancellation. See [DATA_PREVIEWS.md](architecture/DATA_PREVIEWS.md). |
 | 2.3.3 | Dataset management integration & acceptance | COMPLETE (pending developer review) | Combined worker IPC + `1 MiB` response budget hardening, historical version isolation, concurrency/lock matrix, low-compressibility benchmarks (`backend/scripts/benchmark_previews.py`), live Chrome + Vite proxy workflow verification (`frontend/scripts/verify_dataset_management_live.mjs`), and Part 2.4 deletion contract. |
-| 2.4 | Dataset deletion lifecycle | NOT STARTED | |
+| 2.4 | Dataset deletion lifecycle | COMPLETE WITH WARNING (2.4.1–2.4.3 verified; real-POSIX interruption platform check deferred) | Substages: `2.4.1` (non-destructive planning & authorization), `2.4.2` (crash-safe deletion engine), `2.4.3` (integration & final acceptance). |
+| 2.4.1 | Dataset deletion planning & authorization | COMPLETE (pending developer review) | Authoritative SQLite dependency accounting (`discover_dataset_deletion_dependencies_tx`), Level 1 artifact ownership/safety checks (symlink/junction/hardlink/object/location/cross-dataset), deterministic plan fingerprinting, expiring HMAC confirmation tokens, `WorkspaceIngestionLock` revalidation, `GET /deletion-plan`, `POST /deletion-authorization`, and Part 2.4.2 contract (`execution_available=false`, zero destructive deletion). See [DATASET_DELETION.md](architecture/DATASET_DELETION.md). |
+| 2.4.2 | Crash-safe deletion execution | COMPLETE WITH WARNING | Durable deletion journal (`c4e9a1f2b803`), exact complete-token replay digest (`d7f1a2b3c4d5`), atomic nonce consumption, operation-owned staged relocation, transactional metadata deletion, pre-commit rollback, post-commit purge, startup reconciliation, execution/status APIs, minimized completion receipts, and interrupted hard-link recovery correction. Real-POSIX abrupt subprocess interruption remains platform-unexecuted. |
+| 2.4.3 | Deletion integration and final acceptance | COMPLETE WITH WARNING | Backend, live HTTP, browser/proxy, migration, privacy, concurrency, and replay regressions pass. Portable interrupted-POSIX hard-link simulations pass; the real-POSIX subprocess interruption boundary remains unexecuted on this Windows host. |
 
 ## Phase 3 — Data Quality Engine
 
 | Part | Title | Status | Notes |
 |---|---|---|---|
-| 3.1 | Data profiling engine | NOT STARTED | |
+| 3.1 | Data profiling engine | PARTIAL | `3.1.1` structural profiling foundation complete pending developer review; `3.1.2`–`3.1.4` not started. |
+| 3.1.1 | Structural profiling and completeness | COMPLETE (pending developer review) | Versioned typed configuration/result contracts, deterministic fingerprints, full nullable-String Parquet aggregates, mutually exclusive structural categories, candidate missing-marker observations, strict invariants, bounded computation and synthetic benchmark. No persistence, API or automatic execution. |
 | 3.2 | Data quality scoring | NOT STARTED | |
 | 3.3 | Transformation engine | NOT STARTED | Six deterministic operations finalized prior to build. |
 | 3.4 | Recommendation and preview engine | NOT STARTED | |

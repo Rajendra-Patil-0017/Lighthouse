@@ -18,6 +18,7 @@ from lighthouse_engine.application.datasets import (
     parse_registered_schema_metadata,
 )
 from lighthouse_engine.config import AppConfig
+from lighthouse_engine.domain.deletion import DeletionOperationStatus
 from lighthouse_engine.domain.identifiers import MaterializationId
 from lighthouse_engine.domain.metadata import ArtifactIntegrityStatus, IntegrityVerificationLevel
 from lighthouse_engine.domain.previews import (
@@ -29,6 +30,8 @@ from lighthouse_engine.domain.previews import (
 )
 from lighthouse_engine.errors import (
     DataIntegrityError,
+    DeletionInProgressError,
+    DeletionRecoveryBlockedError,
     IngestionBusyError,
     InvalidInputError,
     PayloadTooLargeError,
@@ -36,7 +39,11 @@ from lighthouse_engine.errors import (
     ServiceUnavailableError,
 )
 from lighthouse_engine.infrastructure.connectors import run_isolated_preview_worker
-from lighthouse_engine.infrastructure.database import DbSessionFactory
+from lighthouse_engine.infrastructure.database import (
+    DbSessionFactory,
+    get_active_deletion_for_dataset_tx,
+    lookup_committed_materialization_by_id_tx,
+)
 from lighthouse_engine.infrastructure.logging import log_event
 from lighthouse_engine.infrastructure.storage.ingestion_store import (
     WorkspaceIngestionLock,
@@ -220,6 +227,18 @@ def get_materialization_preview_sync(
         ) from exc
 
     try:
+        mat_row = lookup_committed_materialization_by_id_tx(session_factory, materialization_id)
+        if mat_row is not None:
+            active_del = get_active_deletion_for_dataset_tx(session_factory, mat_row.dataset_id)
+            if active_del is not None:
+                if active_del.status == DeletionOperationStatus.RECOVERY_BLOCKED:
+                    raise DeletionRecoveryBlockedError(
+                        "Dataset has an unresolved deletion recovery operation."
+                    )
+                raise DeletionInProgressError(
+                    "Dataset is currently undergoing deletion; previews are unavailable.",
+                    context={"status": str(active_del.status)},
+                )
         t_verify_start = time.perf_counter()
         with stage_verified_canonical_artifact(
             config,

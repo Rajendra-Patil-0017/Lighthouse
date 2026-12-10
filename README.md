@@ -8,9 +8,9 @@ Lighthouse is an open-source, local-first Data Engineering & Reliability Platfor
 
 ## Current Development Stage
 
-Lighthouse has completed **Phase 0 — Technical Feasibility** (`Parts 0.1–0.5` accepted in `lighthouse-lab/`), **Phase 1 — Production Foundation** (`Parts 1.1–1.4.4` complete with documented warnings; `Part 1.4.4` technically accepted on Windows Chrome `158.0.8127.108`), **Part 2.1 — Secure File Ingestion** (`2.1`–`2.1.1`), **Part 2.2 — Production CSV & XLSX Connectors**, and **Part 2.3 — Dataset Management & Bounded Canonical Previews** (`2.3.1`–`2.3.3`, pending developer review). Dataset deletion (`Part 2.4`), profiling, processing, and pipeline execution (**Phase 3+**) are **not started yet** (`0/10` user-outreach interviews completed; outreach remains required before finalizing feature workflows).
+Lighthouse has completed **Phase 0 — Technical Feasibility** (`Parts 0.1–0.5` accepted in `lighthouse-lab/`), **Phase 1 — Production Foundation** (`Parts 1.1–1.4.4` complete with documented warnings; `Part 1.4.4` technically accepted on Windows Chrome `158.0.8127.108`), **Part 2.1 — Secure File Ingestion** (`2.1`–`2.1.1`), **Part 2.2 — Production CSV & XLSX Connectors**, **Part 2.3 — Dataset Management & Bounded Canonical Previews** (`2.3.1`–`2.3.3`), **Part 2.4 — Dataset Deletion Lifecycle** (Windows scope accepted with documented warnings), and **Part 3.1.1 — Structural Profiling Foundation** (pending developer review). Semantic profiling, the production profiling service, transformations, and pipeline execution (**Phase 3+**) remain in progress or not started (`0/10` user-outreach interviews completed).
 
-> **Note:** Dataset deletion (`Part 2.4`), profiling, pipeline execution, quarantine, and publication workflows (**Phase 3+**) are **not implemented yet**, and all acceptance tests `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`. The repository currently contains the Phase 0 feasibility laboratory (`lighthouse-lab/`), the Phase 1 + Parts 2.1–2.3 backend (`backend/`), the verified Phase 1 frontend application foundation (`frontend/`), and authoritative specifications in `docs/`.
+> **Note:** Final deletion integration acceptance (`Part 2.4.3`) and profiling, pipeline execution, quarantine, and publication workflows (**Phase 3+**) are **not implemented yet**, and all acceptance tests `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`. The repository currently contains the Phase 0 feasibility laboratory (`lighthouse-lab/`), the Phase 1 + Parts 2.1–2.4.2 backend (`backend/`), the verified Phase 1 frontend application foundation (`frontend/`), and authoritative specifications in `docs/`.
 
 ## Planned MVP Scope (v0.1.0)
 
@@ -98,6 +98,7 @@ uv run --locked ruff format --check .
 - [docs/architecture/DATA_CONNECTORS.md](docs/architecture/DATA_CONNECTORS.md) — Part 2.2 preservation-first CSV/XLSX connectors, canonical Zstd Parquet storage, and isolated worker execution
 - [docs/architecture/DATASET_MANAGEMENT.md](docs/architecture/DATASET_MANAGEMENT.md) — Part 2.3.1 paginated dataset registry, snapshot/materialization history, schema retrieval, and explicit version/integrity semantics
 - [docs/architecture/DATA_PREVIEWS.md](docs/architecture/DATA_PREVIEWS.md) — Part 2.3.2 verified Parquet previews, source-row mapping, UTF-8 truncation, and 1 MiB response budgeting
+- [docs/architecture/DATASET_DELETION.md](docs/architecture/DATASET_DELETION.md) — Part 2.4.1 planning and authorization plus Part 2.4.2 crash-safe execution, journal recovery, and receipt contract
 - [docs/architecture/FRONTEND_FOUNDATION.md](docs/architecture/FRONTEND_FOUNDATION.md) — Part 1.4.3 React/Vite frontend architecture, Vite dev proxy, and state/API boundaries
 - [docs/architecture/FRONTEND_VERIFICATION.md](docs/architecture/FRONTEND_VERIFICATION.md) — Part 1.4.4 live browser, proxy failure, responsive, accessibility, and screenshot verification report
 - [docs/design/UI_UX_RESEARCH.md](docs/design/UI_UX_RESEARCH.md) — Part 1.4.1 UI/UX research, workflow hypotheses, design system, and reliability UX rules (`docs/design/`)
@@ -108,6 +109,7 @@ uv run --locked ruff format --check .
 - [docs/design/stitch/DESIGN_EXPLORATION.md](docs/design/stitch/DESIGN_EXPLORATION.md) — Part 1.4.2 generated Stitch concept inventory, visual/accessibility audit, and asset links
 - [docs/design/stitch/DESIGN_COMPARISON.md](docs/design/stitch/DESIGN_COMPARISON.md) — Weighted evaluation of Directions A, B, and C
 - [docs/design/DESIGN.md](docs/design/DESIGN.md) — Authoritative *Modern Engineering Studio* design system (`Part 1.4.2.1`, awaiting final developer review)
+- [docs/architecture/DATA_PROFILING.md](docs/architecture/DATA_PROFILING.md) — Part 3.1.1 structural profiling contracts, invariants and resource boundaries
 - [docs/design/stitch/refined/REFINEMENT_REPORT.md](docs/design/stitch/refined/REFINEMENT_REPORT.md) — Critical visual review, contrast audit, and asset/handoff references (`docs/design/stitch/refined/`)
 - [backend/README.md](backend/README.md) — Production backend package guide
 - [frontend/README.md](frontend/README.md) — Production frontend foundation guide
@@ -122,7 +124,7 @@ Intended license: **MIT**.
 
 ## Current Limitations
 
-- Dataset deletion (`Part 2.4`), transformation, pipeline execution, quarantine, and publication workflows are not implemented yet (`DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`); non-Windows/Firefox/Safari checks and standalone `frontend/dist/` serving remain deferred.
+- Final deletion integration acceptance (`Part 2.4.3`), transformation, pipeline execution, quarantine, and publication workflows are not implemented yet (`DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`); non-Windows/Firefox/Safari checks and standalone `frontend/dist/` serving remain deferred.
 - Development host currently has ~7.69 GiB total physical RAM with tight available memory, requiring conservative dataset sizes during initial experiments.
 - User demand has not yet been validated (`0/10` potential users contacted); Part 1.4 frontend foundation was authorized early, while detailed Phase 2–6 workflows require completing user outreach.
 - Original `DataForge` Master Project Blueprint v0.2 PDF and Technical Decision Addendum files are not present in the workspace; `docs/` serves as the consolidated working specification.

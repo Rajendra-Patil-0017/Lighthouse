@@ -634,7 +634,7 @@ def test_reconciliation_preserves_and_flags_active_worker_lock(tmp_path: Path) -
 
 
 def test_alembic_8b3c1e9f4a12_populated_roundtrip_and_privacy(tmp_path: Path) -> None:
-    """Verify populated DB upgrade/downgrade for 8b3c1e9f4a12, unique index, and privacy."""
+    """Verify populated DB upgrade/downgrade for the current head, unique index, and privacy."""
     cfg = _cfg(tmp_path, "mig_pop")
     cfg.initialize_workspace()
     db_path = get_database_path(cfg)
@@ -689,7 +689,7 @@ def test_alembic_8b3c1e9f4a12_populated_roundtrip_and_privacy(tmp_path: Path) ->
         conn.commit()
 
     command.upgrade(alembic_cfg, "head")
-    assert get_expected_head_revision(db_path) == "8b3c1e9f4a12"
+    assert get_expected_head_revision(db_path) == "d7f1a2b3c4d5"
 
     eng = create_sqlite_engine(db_path)
     try:
