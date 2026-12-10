@@ -112,7 +112,9 @@ def _sample_self_peak_rss_bytes() -> int | None:
 
 
 def _write_result_atomically(result_path: Path, payload: dict[str, Any]) -> None:
-    data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
     tmp_path = result_path.with_suffix(".json.tmp")
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     if hasattr(os, "O_BINARY"):
@@ -142,17 +144,51 @@ def main(argv: list[str] | None = None) -> int:
     worker_lock_handle = _acquire_worker_lock(staging_dir)
 
     # Configure Polars thread pool BEFORE importing Polars anywhere in worker process.
-    polars_threads = int(req["connector_policy"].get("polars_max_threads", 2))
+    policy_block = req.get("preview_policy") or req.get("connector_policy") or {}
+    polars_threads = int(policy_block.get("polars_max_threads", 2))
     os.environ["POLARS_MAX_THREADS"] = str(max(1, polars_threads))
     os.environ["RAYON_NUM_THREADS"] = str(max(1, polars_threads))
 
-    from lighthouse_engine.config import ConnectorResourcePolicy, IngestionPolicy
+    from lighthouse_engine.config import (
+        ConnectorResourcePolicy,
+        IngestionPolicy,
+        PreviewResourcePolicy,
+    )
     from lighthouse_engine.domain.connectors import ConnectorConfig
     from lighthouse_engine.errors import LighthouseError
     from lighthouse_engine.infrastructure.connectors.csv_connector import extract_csv_to_parquet
+    from lighthouse_engine.infrastructure.connectors.preview_reader import (
+        read_verified_parquet_preview_page,
+    )
     from lighthouse_engine.infrastructure.connectors.xlsx_connector import extract_xlsx_to_parquet
 
     try:
+        if req.get("operation") == "preview":
+            prev_policy = PreviewResourcePolicy(**req["preview_policy"])
+            prev_res = read_verified_parquet_preview_page(
+                Path(req["parquet_path"]),
+                expected_columns=[str(c) for c in req["expected_columns"]],
+                expected_row_count=int(req["expected_row_count"]),
+                selected_col_indices=[int(i) for i in req["selected_col_indices"]],
+                offset=int(req["offset"]),
+                limit=int(req["limit"]),
+                max_cell_utf8_bytes=prev_policy.max_cell_utf8_bytes,
+                max_response_bytes=prev_policy.max_response_bytes,
+                max_worker_output_bytes=prev_policy.max_worker_output_bytes,
+            )
+            _write_result_atomically(
+                res_path,
+                {
+                    "ok": True,
+                    "actual_total_rows": prev_res.actual_total_rows,
+                    "rows": prev_res.rows,
+                    "truncated_cells": prev_res.truncated_cells,
+                    "worker_budget_trimmed": prev_res.worker_budget_trimmed,
+                    "sampled_peak_rss_bytes": _sample_self_peak_rss_bytes(),
+                },
+            )
+            return 0
+
         ing_policy = IngestionPolicy(**req["ingestion_policy"])
         conn_policy = ConnectorResourcePolicy(**req["connector_policy"])
         cfg = ConnectorConfig(**req["connector_config"])

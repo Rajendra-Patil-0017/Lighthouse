@@ -211,6 +211,72 @@ class ConnectorResourcePolicy:
                 )
 
 
+@dataclass(frozen=True, slots=True)
+class PreviewResourcePolicy:
+    """Validated provisional resource bounds for Part 2.3.2 bounded canonical previews."""
+
+    default_rows_per_page: int = 50
+    max_rows_per_page: int = 100
+    default_columns: int = 20
+    max_selected_columns: int = 50
+    max_cells_per_preview: int = 5_000
+    max_cell_utf8_bytes: int = 2_048
+    max_response_bytes: int = 1_048_576
+    max_concurrent_previews: int = 1
+    preview_deadline_seconds: float = 15.0
+    preview_kill_grace_seconds: float = 2.0
+    polars_max_threads: int = 2
+    max_offset: int = 10_000_000
+    max_column_param_bytes: int = 1_024
+    max_query_params_total: int = 64
+    max_schema_columns: int = 256
+    max_provenance_row_ranges: int = 250_000
+    max_worker_output_bytes: int = 2_097_152
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent_previews != 1:
+            raise InvalidConfigurationError(
+                "max_concurrent_previews must remain 1 in local foundation mode."
+            )
+        int_checks = (
+            ("default_rows_per_page", self.default_rows_per_page, 1),
+            ("max_rows_per_page", self.max_rows_per_page, 1),
+            ("default_columns", self.default_columns, 1),
+            ("max_selected_columns", self.max_selected_columns, 1),
+            ("max_cells_per_preview", self.max_cells_per_preview, 1),
+            ("max_cell_utf8_bytes", self.max_cell_utf8_bytes, 4),
+            ("max_response_bytes", self.max_response_bytes, 512),
+            ("polars_max_threads", self.polars_max_threads, 1),
+            ("max_offset", self.max_offset, 0),
+            ("max_column_param_bytes", self.max_column_param_bytes, 16),
+            ("max_query_params_total", self.max_query_params_total, 4),
+            ("max_schema_columns", self.max_schema_columns, 1),
+            ("max_provenance_row_ranges", self.max_provenance_row_ranges, 1),
+            ("max_worker_output_bytes", self.max_worker_output_bytes, 4_096),
+        )
+        for name, val, min_val in int_checks:
+            if isinstance(val, bool) or not isinstance(val, int) or val < min_val:
+                raise InvalidConfigurationError(
+                    f"PreviewResourcePolicy.{name} must be >= {min_val}.",
+                    context={"field": name},
+                )
+        if self.default_rows_per_page > self.max_rows_per_page:
+            raise InvalidConfigurationError(
+                "default_rows_per_page cannot exceed max_rows_per_page."
+            )
+        if self.default_columns > self.max_selected_columns:
+            raise InvalidConfigurationError("default_columns cannot exceed max_selected_columns.")
+        for name, fval in (
+            ("preview_deadline_seconds", self.preview_deadline_seconds),
+            ("preview_kill_grace_seconds", self.preview_kill_grace_seconds),
+        ):
+            if isinstance(fval, bool) or float(fval) <= 0.0:
+                raise InvalidConfigurationError(
+                    f"PreviewResourcePolicy.{name} must be positive.",
+                    context={"field": name},
+                )
+
+
 def default_workspace_root(
     *,
     system_name: str | None = None,
@@ -277,6 +343,7 @@ class AppConfig:
     trusted_origins: tuple[str, ...] = DEFAULT_TRUSTED_ORIGINS
     ingestion_policy: IngestionPolicy = field(default_factory=IngestionPolicy)
     connector_policy: ConnectorResourcePolicy = field(default_factory=ConnectorResourcePolicy)
+    preview_policy: PreviewResourcePolicy = field(default_factory=PreviewResourcePolicy)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace_root, Path):
@@ -326,6 +393,7 @@ class AppConfig:
         trusted_origins: tuple[str, ...] = DEFAULT_TRUSTED_ORIGINS,
         ingestion_policy: IngestionPolicy | None = None,
         connector_policy: ConnectorResourcePolicy | None = None,
+        preview_policy: PreviewResourcePolicy | None = None,
         env: Mapping[str, str] | None = None,
     ) -> AppConfig:
         """Construct configuration from explicit override, LIGHTHOUSE_WORKSPACE, or OS default."""
@@ -351,6 +419,7 @@ class AppConfig:
             trusted_origins=trusted_origins,
             ingestion_policy=ingestion_policy or IngestionPolicy(),
             connector_policy=connector_policy or ConnectorResourcePolicy(),
+            preview_policy=preview_policy or PreviewResourcePolicy(),
         )
 
     def initialize_workspace(self) -> WorkspaceLayout:

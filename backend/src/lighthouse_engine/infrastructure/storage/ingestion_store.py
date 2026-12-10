@@ -16,12 +16,17 @@ from pathlib import Path
 from typing import IO, Any, BinaryIO
 
 from lighthouse_engine.config import AppConfig, IngestionPolicy, WorkspaceLayout
+from lighthouse_engine.domain.connectors import CANONICAL_REPRESENTATION_VERSION
 from lighthouse_engine.domain.identifiers import (
     ArtifactId,
     DatasetId,
     IngestionId,
     MaterializationId,
     SnapshotId,
+)
+from lighthouse_engine.domain.metadata import (
+    ArtifactIntegrityStatus,
+    IntegrityVerificationLevel,
 )
 from lighthouse_engine.errors import (
     DataIntegrityError,
@@ -34,7 +39,12 @@ from lighthouse_engine.errors import (
     StorageWriteFailedError,
 )
 from lighthouse_engine.infrastructure.database import (
+    ArtifactRecord,
+    ConnectorMaterializationRecord,
+    DatasetRecord,
     DbSessionFactory,
+    SourceSnapshotRecord,
+    get_materialization_detail_bundle_tx,
     list_committed_canonical_artifacts_tx,
     list_committed_materializations_with_artifacts_tx,
     list_committed_snapshot_artifacts_tx,
@@ -50,6 +60,7 @@ from lighthouse_engine.infrastructure.storage.artifacts import (
 )
 from lighthouse_engine.infrastructure.storage.integrity import (
     IntegrityStatus,
+    copy_verified_file_to_destination,
     open_verified_file_handle,
     verify_file_integrity,
 )
@@ -894,7 +905,9 @@ def reconcile_workspace_ingestion(
     try:
         for entry in sorted(layout.staging_dir.iterdir(), key=lambda p: p.name):
             if not entry.is_dir() or not (
-                entry.name.startswith("ingest_") or entry.name.startswith("mat_")
+                entry.name.startswith("ingest_")
+                or entry.name.startswith("mat_")
+                or entry.name.startswith("prv_")
             ):
                 continue
             if entry.is_symlink() or entry.is_junction():
@@ -1090,3 +1103,231 @@ def inspect_committed_snapshot_presence(
     except Exception:  # noqa: BLE001
         return False
     return True
+
+
+def inspect_artifact_level1_presence(
+    layout_root: Path,
+    artifact: ArtifactRecord | None,
+    *,
+    expected_dataset_id: DatasetId,
+    expected_category: ArtifactCategory,
+    expected_sha256: str | None = None,
+    expected_byte_size: int | None = None,
+) -> tuple[ArtifactIntegrityStatus, IntegrityVerificationLevel]:
+    """Bounded Level 1 presence and metadata parity check without disk SHA-256 hashing."""
+    if artifact is None:
+        return ArtifactIntegrityStatus.MISSING, IntegrityVerificationLevel.LEVEL_1_PRESENCE
+    if artifact.dataset_id != expected_dataset_id or artifact.category != str(expected_category):
+        return (
+            ArtifactIntegrityStatus.INVALID_METADATA,
+            IntegrityVerificationLevel.LEVEL_1_PRESENCE,
+        )
+    if expected_sha256 is not None and artifact.sha256_hex != expected_sha256:
+        return (
+            ArtifactIntegrityStatus.INVALID_METADATA,
+            IntegrityVerificationLevel.LEVEL_1_PRESENCE,
+        )
+    if expected_byte_size is not None and artifact.byte_size != expected_byte_size:
+        return (
+            ArtifactIntegrityStatus.INVALID_METADATA,
+            IntegrityVerificationLevel.LEVEL_1_PRESENCE,
+        )
+
+    try:
+        target = resolve_contained_path(layout_root, artifact.relative_path)
+        if target.is_symlink() or target.is_junction() or not target.is_file():
+            return ArtifactIntegrityStatus.MISSING, IntegrityVerificationLevel.LEVEL_1_PRESENCE
+        actual_size = target.stat().st_size
+    except OSError:
+        return ArtifactIntegrityStatus.MISSING, IntegrityVerificationLevel.LEVEL_1_PRESENCE
+    except Exception:  # noqa: BLE001
+        return ArtifactIntegrityStatus.INVALID_METADATA, IntegrityVerificationLevel.LEVEL_1_PRESENCE
+
+    if actual_size != artifact.byte_size:
+        return ArtifactIntegrityStatus.SIZE_MISMATCH, IntegrityVerificationLevel.LEVEL_1_PRESENCE
+    return ArtifactIntegrityStatus.PRESENCE_VERIFIED, IntegrityVerificationLevel.LEVEL_1_PRESENCE
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedCanonicalArtifact:
+    """Integrity-verified canonical Parquet handle and validated metadata boundary."""
+
+    materialization: ConnectorMaterializationRecord
+    dataset: DatasetRecord
+    source_snapshot: SourceSnapshotRecord
+    derived_artifact: ArtifactRecord
+    handle: BinaryIO
+
+
+@dataclass(frozen=True, slots=True)
+class StagedCanonicalPreview:
+    """Operation-owned staged verified Parquet copy ready for isolated worker scanning."""
+
+    materialization: ConnectorMaterializationRecord
+    dataset: DatasetRecord
+    source_snapshot: SourceSnapshotRecord
+    derived_artifact: ArtifactRecord
+    staging_dir_abs: Path
+    verified_parquet_abs: Path
+
+
+def _resolve_verified_canonical_metadata(
+    session_factory: DbSessionFactory | None,
+    *,
+    materialization_id: MaterializationId,
+) -> tuple[
+    ConnectorMaterializationRecord,
+    DatasetRecord,
+    SourceSnapshotRecord,
+    ArtifactRecord,
+]:
+    if session_factory is None:
+        raise DataIntegrityError("Metadata database is unavailable for canonical verification.")
+    bundle = get_materialization_detail_bundle_tx(session_factory, materialization_id)
+    if bundle is None:
+        raise ResourceNotFoundError(
+            "Requested materialization was not found.",
+            context={"entity_type": "materialization"},
+        )
+    mat = bundle.materialization
+    ds = bundle.dataset
+    snap = bundle.snapshot
+    derived_art = bundle.derived_artifact
+    if mat.status != "succeeded":
+        raise StateConflictError(
+            "Requested materialization did not succeed and cannot be previewed.",
+            context={"entity_type": "materialization", "status": mat.status},
+        )
+    if ds is None or snap is None or snap.dataset_id != ds.id or mat.dataset_id != ds.id:
+        raise DataIntegrityError(
+            "Materialization, dataset, and source snapshot relationships are inconsistent.",
+            context={"entity_type": "materialization"},
+        )
+    if mat.source_snapshot_id != snap.id:
+        raise DataIntegrityError(
+            "Materialization source_snapshot_id does not match committed snapshot.",
+            context={"entity_type": "materialization"},
+        )
+    if mat.canonical_version != CANONICAL_REPRESENTATION_VERSION:
+        raise DataIntegrityError(
+            "Unsupported canonical representation version on materialization record.",
+            context={"entity_type": "materialization"},
+        )
+    if mat.derived_artifact_id is None:
+        raise DataIntegrityError(
+            "Succeeded materialization is missing derived_artifact_id.",
+            context={"entity_type": "materialization"},
+        )
+    if derived_art is None:
+        raise ResourceNotFoundError(
+            "Derived canonical artifact metadata record was not found.",
+            context={"entity_type": "artifact"},
+        )
+    if derived_art.dataset_id != mat.dataset_id or derived_art.id != mat.derived_artifact_id:
+        raise DataIntegrityError(
+            "Derived artifact ownership disagrees with committed materialization.",
+            context={"entity_type": "artifact"},
+        )
+    if derived_art.category != str(ArtifactCategory.CANONICAL_DATASET):
+        raise DataIntegrityError(
+            "Artifact category is not canonical_dataset.",
+            context={"entity_type": "artifact"},
+        )
+    if (
+        mat.derived_sha256_hex is None
+        or len(mat.derived_sha256_hex) != 64
+        or derived_art.sha256_hex != mat.derived_sha256_hex
+        or derived_art.byte_size != mat.derived_byte_size
+    ):
+        raise DataIntegrityError(
+            "Derived artifact checksum or byte-size metadata disagrees with materialization.",
+            context={"entity_type": "artifact"},
+        )
+    return mat, ds, snap, derived_art
+
+
+@contextmanager
+def open_verified_canonical_artifact(
+    config: AppConfig,
+    session_factory: DbSessionFactory | None,
+    *,
+    materialization_id: MaterializationId,
+) -> Iterator[VerifiedCanonicalArtifact]:
+    """Enforce all Level 2 metadata/ownership/checksum guards and yield verified open handle."""
+    mat, ds, snap, derived_art = _resolve_verified_canonical_metadata(
+        session_factory,
+        materialization_id=materialization_id,
+    )
+    handle = open_verified_file_handle(
+        config.layout.root,
+        derived_art.relative_path,
+        expected_sha256=derived_art.sha256_hex,
+        expected_byte_size=derived_art.byte_size,
+        chunk_size=config.ingestion_policy.stream_chunk_bytes,
+    )
+    try:
+        yield VerifiedCanonicalArtifact(
+            materialization=mat,
+            dataset=ds,
+            source_snapshot=snap,
+            derived_artifact=derived_art,
+            handle=handle,
+        )
+    finally:
+        handle.close()
+
+
+@contextmanager
+def stage_verified_canonical_artifact(
+    config: AppConfig,
+    session_factory: DbSessionFactory | None,
+    *,
+    materialization_id: MaterializationId,
+    preview_operation_id: str,
+) -> Iterator[StagedCanonicalPreview]:
+    """Verify canonical Parquet SHA-256 in one descriptor pass into exclusive preview staging."""
+    mat, ds, snap, derived_art = _resolve_verified_canonical_metadata(
+        session_factory,
+        materialization_id=materialization_id,
+    )
+    layout = config.layout
+    staging_dir_rel = ensure_safe_relative_path(f"staging/{preview_operation_id}")
+    verified_parquet_rel = ensure_safe_relative_path(
+        f"staging/{preview_operation_id}/verified.parquet"
+    )
+    layout.staging_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir = resolve_owned_artifact_path(layout, staging_dir_rel)
+    try:
+        stage_dir.mkdir(exist_ok=False)
+    except OSError as exc:
+        raise StorageWriteFailedError(
+            "Could not reserve preview staging directory.",
+            internal_detail=type(exc).__name__,
+        ) from exc
+
+    try:
+        check_disk_headroom(
+            stage_dir,
+            required_additional_bytes=derived_art.byte_size,
+            policy=config.ingestion_policy,
+        )
+        verified_abs = resolve_owned_artifact_path(layout, verified_parquet_rel)
+        copy_verified_file_to_destination(
+            layout.root,
+            derived_art.relative_path,
+            destination_path=verified_abs,
+            expected_sha256=derived_art.sha256_hex,
+            expected_byte_size=derived_art.byte_size,
+            chunk_size=config.ingestion_policy.stream_chunk_bytes,
+        )
+        yield StagedCanonicalPreview(
+            materialization=mat,
+            dataset=ds,
+            source_snapshot=snap,
+            derived_artifact=derived_art,
+            staging_dir_abs=stage_dir,
+            verified_parquet_abs=verified_abs,
+        )
+    finally:
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)

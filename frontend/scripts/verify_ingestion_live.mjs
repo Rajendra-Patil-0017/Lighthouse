@@ -353,7 +353,24 @@ with zipfile.ZipFile(sys.argv[1], "w", compression=zipfile.ZIP_DEFLATED) as zf:
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     await cdp.send("Page.enable", {}, sessionId);
     await cdp.send("Runtime.enable", {}, sessionId);
-    await sleep(1000);
+    const navDeadline = Date.now() + 10000;
+    while (Date.now() < navDeadline) {
+      const probe = await cdp.send(
+        "Runtime.evaluate",
+        {
+          returnByValue: true,
+          expression: "({ origin: window.location.origin, state: document.readyState })",
+        },
+        sessionId,
+      );
+      if (
+        probe?.result?.value?.origin === `http://127.0.0.1:${FRONTEND_PORT}` &&
+        probe?.result?.value?.state === "complete"
+      ) {
+        break;
+      }
+      await sleep(150);
+    }
 
     const evalRes = await cdp.send(
       "Runtime.evaluate",

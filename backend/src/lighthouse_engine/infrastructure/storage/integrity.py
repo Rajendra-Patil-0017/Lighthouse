@@ -12,8 +12,10 @@ from typing import BinaryIO
 
 from lighthouse_engine.errors import (
     DataIntegrityError,
+    InsufficientStorageError,
     ResourceNotFoundError,
     ServiceUnavailableError,
+    StorageWriteFailedError,
 )
 from lighthouse_engine.infrastructure.paths import resolve_contained_path
 
@@ -179,3 +181,102 @@ def open_verified_file_handle(
         elif fd >= 0:
             os.close(fd)
         raise
+
+
+def copy_verified_file_to_destination(
+    workspace_root: Path,
+    relative_path: str | Path,
+    *,
+    destination_path: Path,
+    expected_sha256: str,
+    expected_byte_size: int,
+    chunk_size: int = 65536,
+) -> None:
+    """Open one source descriptor, stream-hash to exclusive destination, and verify SHA-256."""
+    import errno
+
+    target = resolve_contained_path(workspace_root, relative_path)
+    src_flags = os.O_RDONLY
+    dst_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_BINARY"):
+        src_flags |= os.O_BINARY
+        dst_flags |= os.O_BINARY
+    if hasattr(os, "O_NOFOLLOW"):
+        src_flags |= os.O_NOFOLLOW
+
+    try:
+        src_fd = os.open(target, src_flags)
+    except FileNotFoundError as exc:
+        raise ResourceNotFoundError(
+            "Committed artifact file is missing from workspace storage.",
+            context={"entity_type": "artifact"},
+        ) from exc
+    except OSError as exc:
+        raise ServiceUnavailableError(
+            "Committed artifact file could not be opened safely.",
+            context={"entity_type": "artifact"},
+            internal_detail=type(exc).__name__,
+        ) from exc
+
+    dst_fd = -1
+    src_closed = False
+    try:
+        st = os.fstat(src_fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise DataIntegrityError(
+                "Committed artifact path is not a regular file.",
+                context={"entity_type": "artifact"},
+            )
+        dst_fd = os.open(destination_path, dst_flags, 0o600)
+        digest = hashlib.sha256()
+        total_bytes = 0
+        with os.fdopen(src_fd, "rb") as handle:
+            src_closed = True
+            while True:
+                chunk = handle.read(chunk_size)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                total_bytes += len(chunk)
+                view = memoryview(chunk)
+                written = 0
+                while written < len(view):
+                    written += os.write(dst_fd, view[written:])
+        os.fsync(dst_fd)
+        os.close(dst_fd)
+        dst_fd = -1
+
+        if total_bytes != expected_byte_size:
+            raise DataIntegrityError(
+                "Committed artifact byte size does not match registered metadata.",
+                context={"entity_type": "artifact"},
+            )
+        if digest.hexdigest() != expected_sha256:
+            raise DataIntegrityError(
+                "Committed artifact SHA-256 checksum does not match registered metadata.",
+                context={"entity_type": "artifact"},
+            )
+    except OSError as exc:
+        destination_path.unlink(missing_ok=True)
+        if exc.errno == errno.ENOSPC:
+            raise InsufficientStorageError(
+                "Workspace storage ran out of space preparing verified artifact copy."
+            ) from exc
+        raise StorageWriteFailedError(
+            "Failed preparing verified canonical artifact copy.",
+            internal_detail=type(exc).__name__,
+        ) from exc
+    except Exception:
+        destination_path.unlink(missing_ok=True)
+        raise
+    finally:
+        if dst_fd >= 0:
+            try:
+                os.close(dst_fd)
+            except OSError:
+                pass
+        if not src_closed and src_fd >= 0:
+            try:
+                os.close(src_fd)
+            except OSError:
+                pass

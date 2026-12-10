@@ -12,11 +12,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from lighthouse_engine.config import ConnectorResourcePolicy, IngestionPolicy
+from lighthouse_engine.config import (
+    ConnectorResourcePolicy,
+    IngestionPolicy,
+    PreviewResourcePolicy,
+)
 from lighthouse_engine.domain.connectors import ConnectorConfig
 from lighthouse_engine.errors import (
     ConnectorSelectionRequiredError,
     ConnectorValidationError,
+    DataIntegrityError,
+    InvalidInputError,
+    PayloadTooLargeError,
     WorkerFailedError,
     WorkerTimeoutError,
 )
@@ -119,40 +126,30 @@ def _serialize_policies(
     return ing_dict, conn_dict
 
 
-def run_isolated_connector_worker(
+def _supervise_worker_json_ipc(
     *,
-    input_path: Path,
+    request_payload: dict[str, Any],
     staging_dir: Path,
-    target_parquet_path: Path,
-    connector_config: ConnectorConfig,
-    ingestion_policy: IngestionPolicy,
-    connector_policy: ConnectorResourcePolicy,
+    deadline_seconds: float,
+    kill_grace_seconds: float,
+    polars_max_threads: int,
+    max_worker_output_bytes: int,
     cancel_event: threading.Event | None = None,
     worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
     fault_hook: Any | None = None,
     active_pids: list[int] | None = None,
-) -> WorkerExecutionOutput:
-    """Spawn supervised isolated Python subprocess, enforce wall deadline, and validate output."""
+) -> tuple[dict[str, Any], float]:
+    """Spawn supervised isolated child subprocess, enforce deadline, and decode JSON result."""
     started = time.monotonic()
     req_path = staging_dir / "worker_request.json"
     res_path = staging_dir / "worker_result.json"
     stderr_path = staging_dir / "worker_stderr.log"
-
-    ing_dict, conn_dict = _serialize_policies(ingestion_policy, connector_policy)
-    request_payload = {
-        "input_path": str(input_path),
-        "staging_dir": str(staging_dir),
-        "target_parquet_path": str(target_parquet_path),
-        "connector_config": connector_config.to_canonical_dict(),
-        "ingestion_policy": ing_dict,
-        "connector_policy": conn_dict,
-    }
     req_path.write_text(json.dumps(request_payload, separators=(",", ":")), encoding="utf-8")
 
     # Inherit safe runtime env without passing spreadsheet values in CLI argv or env vars.
     child_env = os.environ.copy()
-    child_env["POLARS_MAX_THREADS"] = str(connector_policy.polars_max_threads)
-    child_env["RAYON_NUM_THREADS"] = str(connector_policy.polars_max_threads)
+    child_env["POLARS_MAX_THREADS"] = str(polars_max_threads)
+    child_env["RAYON_NUM_THREADS"] = str(polars_max_threads)
 
     with stderr_path.open("wb") as stderr_file:
         proc = subprocess.Popen(  # noqa: S603
@@ -168,32 +165,26 @@ def run_isolated_connector_worker(
         if active_pids is not None and proc.pid is not None:
             active_pids.append(proc.pid)
 
-        deadline = started + connector_policy.worker_deadline_seconds
+        deadline = started + deadline_seconds
         try:
             while True:
                 if callable(fault_hook):
                     fault_hook("during_worker_running")
                 if cancel_event is not None and cancel_event.is_set():
-                    _terminate_and_confirm_exit(
-                        proc, grace_seconds=connector_policy.worker_kill_grace_seconds
-                    )
-                    raise WorkerFailedError("Connector worker was cancelled by request abort.")
+                    _terminate_and_confirm_exit(proc, grace_seconds=kill_grace_seconds)
+                    raise WorkerFailedError("Isolated worker was cancelled by request abort.")
 
                 code = proc.poll()
                 if code is not None:
                     break
                 if time.monotonic() > deadline:
-                    _terminate_and_confirm_exit(
-                        proc, grace_seconds=connector_policy.worker_kill_grace_seconds
-                    )
+                    _terminate_and_confirm_exit(proc, grace_seconds=kill_grace_seconds)
                     raise WorkerTimeoutError(
-                        "Isolated connector worker exceeded execution deadline."
+                        "Isolated worker exceeded configured execution deadline."
                     )
                 time.sleep(0.03)
         except Exception:
-            _terminate_and_confirm_exit(
-                proc, grace_seconds=connector_policy.worker_kill_grace_seconds
-            )
+            _terminate_and_confirm_exit(proc, grace_seconds=kill_grace_seconds)
             raise
         finally:
             _close_win32_job(job_handle)
@@ -202,25 +193,23 @@ def run_isolated_connector_worker(
 
     if not res_path.is_file():
         raise WorkerFailedError(
-            "Connector worker exited without producing a result payload.",
+            "Isolated worker exited without producing a result payload.",
             internal_detail=f"exit_code={code}",
         )
-    if res_path.stat().st_size > connector_policy.max_worker_output_bytes:
-        raise WorkerFailedError("Connector worker output payload exceeded maximum allowed size.")
+    if res_path.stat().st_size > max_worker_output_bytes:
+        raise WorkerFailedError("Isolated worker output payload exceeded maximum allowed size.")
 
     try:
         parsed = json.loads(res_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise WorkerFailedError(
-            "Connector worker returned malformed or unreadable output."
-        ) from exc
+        raise WorkerFailedError("Isolated worker returned malformed or unreadable output.") from exc
 
     if not isinstance(parsed, dict) or not isinstance(parsed.get("ok"), bool):
-        raise WorkerFailedError("Connector worker output protocol violated.")
+        raise WorkerFailedError("Isolated worker output protocol violated.")
 
     if not parsed["ok"]:
         err_code = str(parsed.get("error_code", "WORKER_FAILED"))
-        pub_msg = str(parsed.get("public_message", "Connector parsing failed."))
+        pub_msg = str(parsed.get("public_message", "Isolated worker execution failed."))
         raw_ctx = parsed.get("context")
         ctx = (
             {str(k): v for k, v in raw_ctx.items() if isinstance(v, (str, int, bool))}
@@ -229,14 +218,58 @@ def run_isolated_connector_worker(
         )
         if err_code == "CONNECTOR_SELECTION_REQUIRED":
             raise ConnectorSelectionRequiredError(pub_msg, context=ctx)
-        if err_code in {"CONNECTOR_VALIDATION_FAILED", "INVALID_INPUT"}:
+        if err_code == "CONNECTOR_VALIDATION_FAILED":
             raise ConnectorValidationError(pub_msg, context=ctx)
+        if err_code == "INVALID_INPUT":
+            raise InvalidInputError(pub_msg, context=ctx)
+        if err_code == "DATA_INTEGRITY":
+            raise DataIntegrityError(pub_msg, context=ctx)
+        if err_code == "PAYLOAD_TOO_LARGE":
+            raise PayloadTooLargeError(pub_msg, context=ctx)
         raise WorkerFailedError(pub_msg, context=ctx)
 
     if code != 0:
-        raise WorkerFailedError(
-            "Connector worker returned success payload with non-zero exit code."
-        )
+        raise WorkerFailedError("Isolated worker returned success payload with non-zero exit code.")
+
+    return parsed, duration_ms
+
+
+def run_isolated_connector_worker(
+    *,
+    input_path: Path,
+    staging_dir: Path,
+    target_parquet_path: Path,
+    connector_config: ConnectorConfig,
+    ingestion_policy: IngestionPolicy,
+    connector_policy: ConnectorResourcePolicy,
+    cancel_event: threading.Event | None = None,
+    worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
+    fault_hook: Any | None = None,
+    active_pids: list[int] | None = None,
+) -> WorkerExecutionOutput:
+    """Spawn supervised isolated Python subprocess, enforce wall deadline, and validate output."""
+    ing_dict, conn_dict = _serialize_policies(ingestion_policy, connector_policy)
+    request_payload = {
+        "operation": "materialization",
+        "input_path": str(input_path),
+        "staging_dir": str(staging_dir),
+        "target_parquet_path": str(target_parquet_path),
+        "connector_config": connector_config.to_canonical_dict(),
+        "ingestion_policy": ing_dict,
+        "connector_policy": conn_dict,
+    }
+    parsed, duration_ms = _supervise_worker_json_ipc(
+        request_payload=request_payload,
+        staging_dir=staging_dir,
+        deadline_seconds=connector_policy.worker_deadline_seconds,
+        kill_grace_seconds=connector_policy.worker_kill_grace_seconds,
+        polars_max_threads=connector_policy.polars_max_threads,
+        max_worker_output_bytes=connector_policy.max_worker_output_bytes,
+        cancel_event=cancel_event,
+        worker_module=worker_module,
+        fault_hook=fault_hook,
+        active_pids=active_pids,
+    )
 
     try:
         schema = parsed["schema"]
@@ -268,6 +301,101 @@ def run_isolated_connector_worker(
         provenance=provenance,
         diagnostics=diagnostics,
         parquet_bytes=parquet_bytes,
+        sampled_peak_rss_bytes=rss_val,
+        duration_ms=duration_ms,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewWorkerOutput:
+    """Validated bounded Parquet page output returned by isolated preview worker."""
+
+    actual_total_rows: int
+    rows: list[list[str | None]]
+    truncated_cells: list[dict[str, Any]]
+    worker_budget_trimmed: bool
+    sampled_peak_rss_bytes: int | None
+    duration_ms: float
+
+
+def run_isolated_preview_worker(
+    *,
+    parquet_path: Path,
+    staging_dir: Path,
+    expected_columns: list[str],
+    expected_row_count: int,
+    selected_col_indices: list[int],
+    offset: int,
+    limit: int,
+    preview_policy: PreviewResourcePolicy,
+    cancel_event: threading.Event | None = None,
+    worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
+    fault_hook: Any | None = None,
+    active_pids: list[int] | None = None,
+) -> PreviewWorkerOutput:
+    """Spawn supervised isolated preview worker to verify Parquet schema/count and slice rows."""
+    policy_dict = {
+        "default_rows_per_page": preview_policy.default_rows_per_page,
+        "max_rows_per_page": preview_policy.max_rows_per_page,
+        "default_columns": preview_policy.default_columns,
+        "max_selected_columns": preview_policy.max_selected_columns,
+        "max_cells_per_preview": preview_policy.max_cells_per_preview,
+        "max_cell_utf8_bytes": preview_policy.max_cell_utf8_bytes,
+        "max_response_bytes": preview_policy.max_response_bytes,
+        "max_concurrent_previews": preview_policy.max_concurrent_previews,
+        "preview_deadline_seconds": preview_policy.preview_deadline_seconds,
+        "preview_kill_grace_seconds": preview_policy.preview_kill_grace_seconds,
+        "polars_max_threads": preview_policy.polars_max_threads,
+        "max_offset": preview_policy.max_offset,
+        "max_column_param_bytes": preview_policy.max_column_param_bytes,
+        "max_query_params_total": preview_policy.max_query_params_total,
+        "max_schema_columns": preview_policy.max_schema_columns,
+        "max_provenance_row_ranges": preview_policy.max_provenance_row_ranges,
+        "max_worker_output_bytes": preview_policy.max_worker_output_bytes,
+    }
+    request_payload = {
+        "operation": "preview",
+        "parquet_path": str(parquet_path),
+        "staging_dir": str(staging_dir),
+        "expected_columns": expected_columns,
+        "expected_row_count": expected_row_count,
+        "selected_col_indices": selected_col_indices,
+        "offset": offset,
+        "limit": limit,
+        "preview_policy": policy_dict,
+    }
+    parsed, duration_ms = _supervise_worker_json_ipc(
+        request_payload=request_payload,
+        staging_dir=staging_dir,
+        deadline_seconds=preview_policy.preview_deadline_seconds,
+        kill_grace_seconds=preview_policy.preview_kill_grace_seconds,
+        polars_max_threads=preview_policy.polars_max_threads,
+        max_worker_output_bytes=preview_policy.max_worker_output_bytes,
+        cancel_event=cancel_event,
+        worker_module=worker_module,
+        fault_hook=fault_hook,
+        active_pids=active_pids,
+    )
+    try:
+        actual_total_rows = int(parsed["actual_total_rows"])
+        rows = parsed["rows"]
+        truncated_cells = parsed["truncated_cells"]
+        worker_trimmed = bool(parsed.get("worker_budget_trimmed", False))
+        rss_raw = parsed.get("sampled_peak_rss_bytes")
+        rss_val = (
+            int(rss_raw) if isinstance(rss_raw, int) and not isinstance(rss_raw, bool) else None
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WorkerFailedError("Preview worker output is missing required fields.") from exc
+
+    if not isinstance(rows, list) or not isinstance(truncated_cells, list):
+        raise WorkerFailedError("Preview worker output field types are invalid.")
+
+    return PreviewWorkerOutput(
+        actual_total_rows=actual_total_rows,
+        rows=rows,
+        truncated_cells=truncated_cells,
+        worker_budget_trimmed=worker_trimmed,
         sampled_peak_rss_bytes=rss_val,
         duration_ms=duration_ms,
     )

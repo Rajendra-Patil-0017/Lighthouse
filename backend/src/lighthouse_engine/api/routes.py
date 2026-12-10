@@ -8,28 +8,45 @@ from collections.abc import AsyncIterator
 from typing import Literal, cast
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
 from lighthouse_engine.api.error_handlers import resolve_request_id
 from lighthouse_engine.api.schemas import (
+    CanonicalPreviewResponse,
     ConnectorDiagnosticSchema,
     ConnectorInfoResponse,
+    DatasetDetailResponse,
+    DatasetRegistryResponse,
+    DatasetSummarySchema,
+    DiagnosticsSummarySchema,
     ErrorResponse,
     HealthResponse,
     IngestionReceiptResponse,
+    LatestSuccessfulMaterializationRefSchema,
+    MaterializationDetailResponse,
+    MaterializationHistoryResponse,
     MaterializationReceiptResponse,
+    MaterializationSummarySchema,
     MaterializeSnapshotRequest,
     MutationTokenResponse,
     ReadinessChecks,
     ReadinessResponse,
+    RegisteredSchemaResponse,
+    SchemaColumnSchema,
+    SnapshotBriefSchema,
+    SnapshotDetailResponse,
+    SnapshotHistoryItemSchema,
+    SnapshotHistoryResponse,
     SystemInfoResponse,
     WorksheetDescriptorSchema,
 )
 from lighthouse_engine.api.security import (
     CUSTOM_REQUEST_HEADER,
     CUSTOM_REQUEST_VALUE,
+    METADATA_READ_SECURITY_HEADERS,
     MUTATION_TOKEN_HEADER,
+    verify_metadata_read_request,
     verify_mutation_request,
     verify_token_bootstrap_request,
 )
@@ -38,13 +55,27 @@ from lighthouse_engine.application.connectors import (
     discover_snapshot_connector_info,
     execute_materialization_async,
 )
+from lighthouse_engine.application.datasets import (
+    DatasetDetailView,
+    LatestSuccessfulMaterializationRefView,
+    MaterializationSummaryView,
+    SnapshotBriefView,
+    get_dataset_detail,
+    get_materialization_detail,
+    get_materialization_schema,
+    get_snapshot_detail,
+    list_dataset_snapshots,
+    list_datasets_registry,
+    list_snapshot_materializations,
+)
 from lighthouse_engine.application.ingestion import (
     IngestionRequestSpec,
     execute_ingestion_from_async_stream,
 )
+from lighthouse_engine.application.previews import get_materialization_preview_async
 from lighthouse_engine.config import OWNED_SUBDIRECTORIES, AppConfig
 from lighthouse_engine.domain.connectors import ConnectorConfig
-from lighthouse_engine.domain.identifiers import DatasetId, SnapshotId
+from lighthouse_engine.domain.identifiers import DatasetId, MaterializationId, SnapshotId
 from lighthouse_engine.domain.ingestion import (
     parse_and_validate_filename_header,
     parse_optional_dataset_name_header,
@@ -460,4 +491,548 @@ async def materialize_source_snapshot(
         status_code=200 if receipt.reused else 201,
         content=resp,
         headers={"X-Request-ID": req_id},
+    )
+
+
+def _reject_unknown_query_params(request: Request, allowed: frozenset[str]) -> None:
+    for key in request.query_params:
+        if key not in allowed:
+            raise InvalidInputError(
+                "Unsupported query parameter submitted.",
+                context={"field": key},
+            )
+
+
+def _metadata_json_response(payload: dict[str, object], *, request_id: str) -> JSONResponse:
+    headers = dict(METADATA_READ_SECURITY_HEADERS)
+    headers["X-Request-ID"] = request_id
+    return JSONResponse(status_code=200, content=payload, headers=headers)
+
+
+def _serialize_diag_summary(
+    diag: object,
+) -> DiagnosticsSummarySchema:
+    from lighthouse_engine.application.datasets import DiagnosticsSummaryView
+
+    assert isinstance(diag, DiagnosticsSummaryView)
+    return DiagnosticsSummarySchema(
+        items=[
+            ConnectorDiagnosticSchema(
+                code=item.code,
+                severity=item.severity,
+                message=item.message,
+                row=item.row,
+                column=item.column,
+                cell_ref=item.cell_ref,
+            )
+            for item in diag.items
+        ],
+        omitted_count=diag.omitted_count,
+    )
+
+
+def _serialize_mat_summary(
+    summary: MaterializationSummaryView,
+) -> MaterializationSummarySchema:
+    return MaterializationSummarySchema(
+        materialization_id=summary.materialization_id,
+        source_snapshot_id=summary.source_snapshot_id,
+        dataset_id=summary.dataset_id,
+        status=summary.status,
+        processing_status=summary.processing_status.value,
+        connector_version=summary.connector_version,
+        canonical_version=summary.canonical_version,
+        source_format=summary.source_format,  # type: ignore[arg-type]
+        config_fingerprint=summary.config_fingerprint,
+        schema_fingerprint=summary.schema_fingerprint,
+        derived_artifact_id=summary.derived_artifact_id,
+        derived_byte_size=summary.derived_byte_size,
+        derived_sha256_hex=summary.derived_sha256_hex,
+        row_count=summary.row_count,
+        column_count=summary.column_count,
+        error_code=summary.error_code,
+        diagnostics=_serialize_diag_summary(summary.diagnostics),
+        created_at_utc=summary.created_at_utc,
+        completed_at_utc=summary.completed_at_utc,
+        integrity_status=summary.integrity_status.value,
+        integrity_check_level=summary.integrity_check_level.value,
+    )
+
+
+def _serialize_snap_brief(snap: SnapshotBriefView | None) -> SnapshotBriefSchema | None:
+    if snap is None:
+        return None
+    return SnapshotBriefSchema(
+        snapshot_id=snap.snapshot_id,
+        source_artifact_id=snap.source_artifact_id,
+        original_filename=snap.original_filename,
+        source_format=snap.source_format,  # type: ignore[arg-type]
+        byte_size=snap.byte_size,
+        sha256_hex=snap.sha256_hex,
+        created_at_utc=snap.created_at_utc,
+    )
+
+
+def _serialize_latest_succ(
+    ref: LatestSuccessfulMaterializationRefView | None,
+) -> LatestSuccessfulMaterializationRefSchema | None:
+    if ref is None:
+        return None
+    return LatestSuccessfulMaterializationRefSchema(
+        materialization_id=ref.materialization_id,
+        source_snapshot_id=ref.source_snapshot_id,
+        derived_artifact_id=ref.derived_artifact_id,
+        row_count=ref.row_count,
+        column_count=ref.column_count,
+        derived_byte_size=ref.derived_byte_size,
+        derived_sha256_hex=ref.derived_sha256_hex,
+        connector_version=ref.connector_version,
+        canonical_version=ref.canonical_version,
+        config_fingerprint=ref.config_fingerprint,
+        schema_fingerprint=ref.schema_fingerprint,
+        created_at_utc=ref.created_at_utc,
+        matches_latest_source=ref.matches_latest_source,
+        selection_basis=ref.selection_basis,
+    )
+
+
+@router.get(
+    "/datasets",
+    response_model=DatasetRegistryResponse,
+    summary="List registered datasets with keyset pagination",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def list_datasets(
+    request: Request,
+    limit: int | None = None,
+    cursor: str | None = None,
+    sort: str | None = None,
+) -> JSONResponse:
+    """Return bounded, paginated dataset summaries without performing disk hashes."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor", "sort"}))
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+
+    page = list_datasets_registry(sf, limit=limit, cursor=cursor, sort=sort)
+    payload = DatasetRegistryResponse(
+        items=[
+            DatasetSummarySchema(
+                dataset_id=item.dataset_id,
+                name=item.name,
+                created_at_utc=item.created_at_utc,
+                updated_at_utc=item.updated_at_utc,
+                snapshot_count=item.snapshot_count,
+                successful_materialization_count=item.successful_materialization_count,
+                latest_source_snapshot=_serialize_snap_brief(item.latest_source_snapshot),
+                latest_source_processing_status=item.latest_source_processing_status.value,
+                latest_source_attempt=(
+                    _serialize_mat_summary(item.latest_source_attempt)
+                    if item.latest_source_attempt is not None
+                    else None
+                ),
+                latest_successful_materialization=_serialize_latest_succ(
+                    item.latest_successful_materialization
+                ),
+                integrity_status=item.integrity_status.value,
+                integrity_check_level=item.integrity_check_level.value,
+            )
+            for item in page.items
+        ],
+        limit=page.limit,
+        sort=page.sort,
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+@router.get(
+    "/datasets/{dataset_id}",
+    response_model=DatasetDetailResponse,
+    summary="Inspect detailed dataset metadata and Level 1 artifact availability",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_dataset_overview(request: Request, dataset_id: str) -> JSONResponse:
+    """Return single-dataset version identities and bounded Level 1 presence checks."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    detail: DatasetDetailView = get_dataset_detail(config, sf, dataset_id=DatasetId(dataset_id))
+    payload = DatasetDetailResponse(
+        dataset_id=detail.dataset_id,
+        name=detail.name,
+        created_at_utc=detail.created_at_utc,
+        updated_at_utc=detail.updated_at_utc,
+        snapshot_count=detail.snapshot_count,
+        successful_materialization_count=detail.successful_materialization_count,
+        latest_source_snapshot=_serialize_snap_brief(detail.latest_source_snapshot),
+        latest_source_processing_status=detail.latest_source_processing_status.value,
+        latest_source_integrity_status=detail.latest_source_integrity_status.value,
+        latest_source_integrity_level=detail.latest_source_integrity_level.value,
+        latest_source_attempt=(
+            _serialize_mat_summary(detail.latest_source_attempt)
+            if detail.latest_source_attempt is not None
+            else None
+        ),
+        latest_successful_materialization=_serialize_latest_succ(
+            detail.latest_successful_materialization
+        ),
+        latest_successful_integrity_status=detail.latest_successful_integrity_status.value,
+        latest_successful_integrity_level=detail.latest_successful_integrity_level.value,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+@router.get(
+    "/datasets/{dataset_id}/snapshots",
+    response_model=SnapshotHistoryResponse,
+    summary="List paginated source snapshots for a dataset",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def list_dataset_snapshot_history(
+    request: Request,
+    dataset_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+    sort: str | None = None,
+) -> JSONResponse:
+    """Return keyset-paginated immutable source snapshot history for dataset_id."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor", "sort"}))
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = list_dataset_snapshots(
+        sf,
+        dataset_id=DatasetId(dataset_id),
+        limit=limit,
+        cursor=cursor,
+        sort=sort,
+    )
+    payload = SnapshotHistoryResponse(
+        dataset_id=page.dataset_id,
+        items=[
+            SnapshotHistoryItemSchema(
+                snapshot_id=item.snapshot_id,
+                dataset_id=item.dataset_id,
+                source_artifact_id=item.source_artifact_id,
+                original_filename=item.original_filename,
+                source_format=item.source_format,  # type: ignore[arg-type]
+                byte_size=item.byte_size,
+                sha256_hex=item.sha256_hex,
+                created_at_utc=item.created_at_utc,
+                processing_status=item.processing_status.value,
+                attempt_count=item.attempt_count,
+                latest_attempt=(
+                    _serialize_mat_summary(item.latest_attempt)
+                    if item.latest_attempt is not None
+                    else None
+                ),
+                latest_successful_materialization_id=item.latest_successful_materialization_id,
+                integrity_status=item.integrity_status.value,
+                integrity_check_level=item.integrity_check_level.value,
+            )
+            for item in page.items
+        ],
+        limit=page.limit,
+        sort=page.sort,
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+@router.get(
+    "/source-snapshots/{snapshot_id}",
+    response_model=SnapshotDetailResponse,
+    summary="Retrieve single source snapshot metadata and availability",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_source_snapshot_detail(request: Request, snapshot_id: str) -> JSONResponse:
+    """Return source snapshot details and Level 1 presence status without reading data rows."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    detail = get_snapshot_detail(config, sf, snapshot_id=SnapshotId(snapshot_id))
+    payload = SnapshotDetailResponse(
+        snapshot_id=detail.snapshot_id,
+        dataset_id=detail.dataset_id,
+        dataset_name=detail.dataset_name,
+        source_artifact_id=detail.source_artifact_id,
+        original_filename=detail.original_filename,
+        source_format=detail.source_format,  # type: ignore[arg-type]
+        byte_size=detail.byte_size,
+        sha256_hex=detail.sha256_hex,
+        created_at_utc=detail.created_at_utc,
+        processing_status=detail.processing_status.value,
+        attempt_count=detail.attempt_count,
+        succeeded_count=detail.succeeded_count,
+        failed_count=detail.failed_count,
+        source_integrity_status=detail.source_integrity_status.value,
+        source_integrity_level=detail.source_integrity_level.value,
+        latest_attempt=(
+            _serialize_mat_summary(detail.latest_attempt)
+            if detail.latest_attempt is not None
+            else None
+        ),
+        latest_successful_materialization=(
+            _serialize_mat_summary(detail.latest_successful_materialization)
+            if detail.latest_successful_materialization is not None
+            else None
+        ),
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+@router.get(
+    "/source-snapshots/{snapshot_id}/materializations",
+    response_model=MaterializationHistoryResponse,
+    summary="List paginated connector materializations for a source snapshot",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def list_source_snapshot_materializations(
+    request: Request,
+    snapshot_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+    sort: str | None = None,
+    status: str | None = None,
+) -> JSONResponse:
+    """Return bounded materialization attempt history for a committed source snapshot."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor", "sort", "status"}))
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = list_snapshot_materializations(
+        sf,
+        snapshot_id=SnapshotId(snapshot_id),
+        limit=limit,
+        cursor=cursor,
+        sort=sort,
+        status_filter=status,
+    )
+    payload = MaterializationHistoryResponse(
+        snapshot_id=page.snapshot_id,
+        dataset_id=page.dataset_id,
+        status_filter=page.status_filter,
+        items=[_serialize_mat_summary(item) for item in page.items],
+        limit=page.limit,
+        sort=page.sort,
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+@router.get(
+    "/materializations/{materialization_id}",
+    response_model=MaterializationDetailResponse,
+    summary="Inspect validated materialization configuration, provenance, and artifacts",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_materialization_overview(
+    request: Request,
+    materialization_id: str,
+) -> JSONResponse:
+    """Return validated persisted materialization details and Level 1 presence checks."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    detail = get_materialization_detail(
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+    )
+    payload = MaterializationDetailResponse(
+        materialization_id=detail.materialization_id,
+        source_snapshot_id=detail.source_snapshot_id,
+        dataset_id=detail.dataset_id,
+        source_artifact_id=detail.source_artifact_id,
+        source_sha256_hex=detail.source_sha256_hex,
+        status=detail.status,
+        processing_status=detail.processing_status.value,
+        connector_version=detail.connector_version,
+        canonical_version=detail.canonical_version,
+        source_format=detail.source_format,  # type: ignore[arg-type]
+        config_fingerprint=detail.config_fingerprint,
+        connector_config=detail.connector_config,
+        schema_fingerprint=detail.schema_fingerprint,
+        derived_artifact_id=detail.derived_artifact_id,
+        derived_byte_size=detail.derived_byte_size,
+        derived_sha256_hex=detail.derived_sha256_hex,
+        row_count=detail.row_count,
+        column_count=detail.column_count,
+        error_code=detail.error_code,
+        diagnostics=_serialize_diag_summary(detail.diagnostics),
+        provenance=detail.provenance,
+        created_at_utc=detail.created_at_utc,
+        completed_at_utc=detail.completed_at_utc,
+        source_integrity_status=detail.source_integrity_status.value,
+        source_integrity_level=detail.source_integrity_level.value,
+        derived_integrity_status=detail.derived_integrity_status.value,
+        derived_integrity_level=detail.derived_integrity_level.value,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+@router.get(
+    "/materializations/{materialization_id}/schema",
+    response_model=RegisteredSchemaResponse,
+    summary="Retrieve registered ordered canonical schema metadata",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_materialization_registered_schema(
+    request: Request,
+    materialization_id: str,
+) -> JSONResponse:
+    """Return validated persisted ordered canonical schema without reading Parquet artifacts."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    schema_view = get_materialization_schema(
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+    )
+    payload = RegisteredSchemaResponse(
+        materialization_id=schema_view.materialization_id,
+        dataset_id=schema_view.dataset_id,
+        source_snapshot_id=schema_view.source_snapshot_id,
+        schema_fingerprint=schema_view.schema_fingerprint,
+        canonical_version=schema_view.canonical_version,
+        connector_version=schema_view.connector_version,
+        source_format=schema_view.source_format,
+        nullability_policy=schema_view.nullability_policy,
+        has_header=schema_view.has_header,
+        header_row_index=schema_view.header_row_index,
+        date_system=schema_view.date_system,
+        resolved_delimiter=schema_view.resolved_delimiter,
+        selected_sheet_name=schema_view.selected_sheet_name,
+        column_count=schema_view.column_count,
+        row_count=schema_view.row_count,
+        columns=[
+            SchemaColumnSchema(
+                name=col.name,
+                position=col.position,
+                source_column_ref=col.source_column_ref,
+                dtype=col.dtype,
+                nullable=col.nullable,
+            )
+            for col in schema_view.columns
+        ],
+        provenance_summary=schema_view.provenance_summary,
+        schema_source=schema_view.schema_source,
+    ).model_dump(mode="json")
+    return _metadata_json_response(payload, request_id=req_id)
+
+
+@router.get(
+    "/materializations/{materialization_id}/preview",
+    response_model=CanonicalPreviewResponse,
+    summary="Read a verified, bounded canonical Parquet preview with source-row provenance",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        408: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_materialization_preview(
+    request: Request,
+    materialization_id: str,
+) -> Response:
+    """Verify canonical Parquet integrity and return a bounded ordered preview page."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"offset", "limit", "columns"}))
+    if len(request.query_params.multi_items()) > config.preview_policy.max_query_params_total:
+        raise InvalidInputError(
+            "Too many query parameters supplied to preview endpoint.",
+            context={"field": "columns"},
+        )
+
+    req_id = resolve_request_id(request)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    app_logger: logging.Logger | None = getattr(request.app.state, "logger", None)
+
+    has_columns = "columns" in request.query_params
+    requested_columns: list[str] | None = (
+        request.query_params.getlist("columns") if has_columns else None
+    )
+    raw_offset = request.query_params.get("offset")
+    raw_limit = request.query_params.get("limit")
+
+    result = await get_materialization_preview_async(
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        raw_offset=raw_offset,
+        raw_limit=raw_limit,
+        requested_columns=requested_columns,
+        request_id=req_id,
+        logger=app_logger,
+    )
+    headers = dict(METADATA_READ_SECURITY_HEADERS)
+    headers["X-Request-ID"] = req_id
+    return Response(
+        content=result.serialized_json_bytes,
+        status_code=200,
+        media_type="application/json",
+        headers=headers,
     )

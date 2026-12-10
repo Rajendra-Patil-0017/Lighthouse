@@ -49,6 +49,7 @@ CONTROLLED_STAGES: frozenset[str] = frozenset(
         "recovery",
         "connector",
         "materialization",
+        "preview",
         "worker",
     }
 )

@@ -1,6 +1,6 @@
-# Lighthouse API Foundation (`Part 1.2` + `Parts 2.1–2.2`)
+# Lighthouse API Foundation (`Part 1.2` + `Parts 2.1–2.3`)
 
-> **Scope notice:** Parts 1.2–1.3 and Parts 2.1–2.2 (HTTP transport, SQLite/Alembic persistence, local mutation security, secure raw CSV/XLSX ingestion, connector discovery, and isolated canonical Parquet materialization) are implemented. Dataset listing/preview (`Part 2.3`), deletion (`Part 2.4`), profiling/pipeline execution (`Phase 3+`), and upload UI (`Phase 6`) remain **not implemented**.
+> **Scope notice:** Parts 1.2–1.3 and Parts 2.1–2.3 (HTTP transport, SQLite/Alembic persistence, local mutation security, secure raw CSV/XLSX ingestion, connector discovery, isolated canonical Parquet materialization, read-only dataset/history/schema metadata APIs, and Level 2 verified bounded Parquet previews) are implemented (`2.1`–`2.3` pending review). Deletion (`Part 2.4`), profiling/pipeline execution (`Phase 3+`), and upload/preview UI (`Phase 6`) remain **not implemented**.
 
 ## 1. Application Factory & Lifespan
 
@@ -21,6 +21,8 @@
 | `POST` | `/api/v1/datasets/ingest` | `201 Created` / `200 OK` | Bounded streaming raw binary (`application/octet-stream`) CSV/XLSX source snapshot ingestion with envelope validation, SHA-256 verification, atomic SQLite metadata commit, and idempotent replay (`200`). See [SECURE_INGESTION.md](SECURE_INGESTION.md). |
 | `GET` | `/api/v1/source-snapshots/{snapshot_id}/connector-info` | `200 OK` | Read-only inspection of a verified source snapshot (`csv` delimiter discovery / `xlsx` worksheets, `date_system`, default config, and selection requirement). See [DATA_CONNECTORS.md](DATA_CONNECTORS.md). |
 | `POST` | `/api/v1/source-snapshots/{snapshot_id}/materialize` | `201 Created` / `200 OK` | Verifies mutation credentials, runs isolated CSV/XLSX connector worker, validates canonical nullable `String` Zstd Parquet, and commits provenance (`201`) or reuses verified output (`200`). See [DATA_CONNECTORS.md](DATA_CONNECTORS.md). |
+| `GET` | `/api/v1/datasets`, `/datasets/{dataset_id}`, `/datasets/{dataset_id}/snapshots`, `/source-snapshots/{snapshot_id}`, `/source-snapshots/{snapshot_id}/materializations`, `/materializations/{materialization_id}`, `/materializations/{materialization_id}/schema` | `200 OK` | Read-only keyset-paginated dataset registry, snapshot/materialization histories, detail inspection (`level_1_presence`), and registered schema endpoints with cross-origin metadata guards and `Cache-Control: no-store`. See [DATASET_MANAGEMENT.md](DATASET_MANAGEMENT.md). |
+| `GET` | `/api/v1/materializations/{materialization_id}/preview` | `200 OK` | Read-only Level 2 checksum-verified bounded Parquet preview with ordered literal column projection, UTF-8 truncation, `1 MiB` serialized wire-byte budget enforcement, authoritative source-row mapping, and `no-store` headers on successes and errors. See [DATA_PREVIEWS.md](DATA_PREVIEWS.md). |
 | `GET` | `/docs`, `/openapi.json` | `200 OK` | Interactive Swagger UI and machine-readable OpenAPI schema. |
 
 *(Note: `/docs` Swagger UI assets depend on external CDN JS/CSS unless bundled later; `/openapi.json` and all `/api/v1/*` endpoints work fully offline.)*
@@ -39,7 +41,7 @@ All error responses use `ErrorResponse` (`X-Request-ID` header always included):
 }
 ```
 
-- `LighthouseError` maps `INVALID_INPUT` / `INVALID_IDENTIFIER` / `UNSAFE_PATH` / `UNSUPPORTED_OPERATION` / `INVALID_FILENAME` / `EMPTY_UPLOAD` -> `400`, `UNAUTHORIZED_MUTATION` -> `403`, `RESOURCE_NOT_FOUND` -> `404`, `REQUEST_TIMEOUT` / `WORKER_TIMEOUT` -> `408`, `STATE_CONFLICT` / `INGESTION_BUSY` / `IDEMPOTENCY_CONFLICT` / `CONNECTOR_SELECTION_REQUIRED` / `CONNECTOR_BUSY` -> `409`, `PAYLOAD_TOO_LARGE` -> `413`, `UNSUPPORTED_FORMAT` -> `415`, `DATA_INTEGRITY` / `UNSAFE_ARCHIVE` / `CONNECTOR_VALIDATION_FAILED` -> `422`, `INVALID_CONFIGURATION` / `SERVICE_UNAVAILABLE` / `STORAGE_WRITE_FAILED` / `WORKER_FAILED` -> `503`, `INSUFFICIENT_STORAGE` -> `507`, `INTERNAL_ERROR` -> `500`.
+- `LighthouseError` maps `INVALID_INPUT` / `INVALID_IDENTIFIER` / `UNSAFE_PATH` / `UNSUPPORTED_OPERATION` / `INVALID_FILENAME` / `EMPTY_UPLOAD` -> `400`, `UNAUTHORIZED_MUTATION` -> `403`, `RESOURCE_NOT_FOUND` -> `404`, `REQUEST_TIMEOUT` / `WORKER_TIMEOUT` -> `408`, `STATE_CONFLICT` / `INGESTION_BUSY` / `IDEMPOTENCY_CONFLICT` / `CONNECTOR_SELECTION_REQUIRED` / `CONNECTOR_BUSY` / `PREVIEW_BUSY` -> `409`, `PAYLOAD_TOO_LARGE` -> `413`, `UNSUPPORTED_FORMAT` -> `415`, `DATA_INTEGRITY` / `UNSAFE_ARCHIVE` / `CONNECTOR_VALIDATION_FAILED` -> `422`, `INVALID_CONFIGURATION` / `SERVICE_UNAVAILABLE` / `STORAGE_WRITE_FAILED` / `WORKER_FAILED` -> `503`, `INSUFFICIENT_STORAGE` -> `507`, `INTERNAL_ERROR` -> `500`.
 - `RequestValidationError` (`422`, `VALIDATION_ERROR`) returns controlled `error_count` and Pydantic `error_types` only—never echoed keys, nested dictionary paths, or submitted input values.
 - `StarletteHTTPException` preserves framework headers (e.g., `Allow` on `405`).
 - Unexpected exceptions (`500`) log structured safe metadata internally and return a generic message without tracebacks or `internal_detail`.

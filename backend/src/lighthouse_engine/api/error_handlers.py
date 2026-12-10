@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from lighthouse_engine.api.schemas import ErrorDetail, ErrorResponse
+from lighthouse_engine.api.security import METADATA_READ_SECURITY_HEADERS
 from lighthouse_engine.errors import ErrorCode, LighthouseError
 from lighthouse_engine.infrastructure.logging import log_event
 
@@ -42,6 +43,7 @@ ERROR_CODE_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.CONNECTOR_BUSY: 409,
     ErrorCode.WORKER_TIMEOUT: 408,
     ErrorCode.WORKER_FAILED: 503,
+    ErrorCode.PREVIEW_BUSY: 409,
 }
 
 HTTP_STATUS_MESSAGES: dict[int, str] = {
@@ -72,6 +74,7 @@ def resolve_request_id(request: Request) -> str:
 
 def _error_json_response(
     *,
+    request: Request | None = None,
     status_code: int,
     code: str,
     message: str,
@@ -88,6 +91,9 @@ def _error_json_response(
         )
     ).model_dump(exclude_none=True)
     merged_headers = dict(headers or {})
+    if request is not None and getattr(request.state, "apply_metadata_read_headers", False):
+        for k, v in METADATA_READ_SECURITY_HEADERS.items():
+            merged_headers.setdefault(k, v)
     merged_headers["X-Request-ID"] = request_id
     return JSONResponse(status_code=status_code, content=body, headers=merged_headers)
 
@@ -100,6 +106,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         req_id = resolve_request_id(request)
         status_code = ERROR_CODE_HTTP_STATUS.get(exc.code, 500)
         return _error_json_response(
+            request=request,
             status_code=status_code,
             code=str(exc.code),
             message=exc.public_message,
@@ -112,6 +119,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         req_id = resolve_request_id(request)
         safe_msg = HTTP_STATUS_MESSAGES.get(exc.status_code, "Request could not be processed.")
         return _error_json_response(
+            request=request,
             status_code=exc.status_code,
             code=f"HTTP_{exc.status_code}",
             message=safe_msg,
@@ -131,6 +139,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             "error_types": ", ".join(error_types[:10]),
         }
         return _error_json_response(
+            request=request,
             status_code=422,
             code="VALIDATION_ERROR",
             message="Request validation failed.",
@@ -160,6 +169,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 },
             )
         return _error_json_response(
+            request=request,
             status_code=500,
             code=str(ErrorCode.INTERNAL_ERROR),
             message="An unexpected internal error occurred.",

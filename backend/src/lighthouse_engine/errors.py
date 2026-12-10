@@ -43,6 +43,9 @@ class ErrorCode(StrEnum):
     WORKER_TIMEOUT = "WORKER_TIMEOUT"
     WORKER_FAILED = "WORKER_FAILED"
 
+    # Part 2.3.2 bounded canonical data previews
+    PREVIEW_BUSY = "PREVIEW_BUSY"
+
 
 class LighthouseError(Exception):
     """Base application error separating public safe payloads from internal detail."""
@@ -234,3 +237,9 @@ class WorkerFailedError(LighthouseError):
     """Raised when the isolated parser subprocess exits abnormally or returns invalid output."""
 
     default_code = ErrorCode.WORKER_FAILED
+
+
+class PreviewBusyError(LighthouseError):
+    """Raised when another active preview or workspace operation prevents starting preview."""
+
+    default_code = ErrorCode.PREVIEW_BUSY

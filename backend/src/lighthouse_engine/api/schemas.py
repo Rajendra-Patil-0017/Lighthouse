@@ -180,3 +180,356 @@ class ErrorResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     error: ErrorDetail
+
+
+class DiagnosticsSummarySchema(BaseModel):
+    """Bounded diagnostics collection paired with omitted warning/error count."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ConnectorDiagnosticSchema]
+    omitted_count: int = Field(ge=0)
+
+
+ProcessingStatusLiteral = Literal["not_materialized", "materialized", "failed", "unavailable"]
+IntegrityLevelLiteral = Literal["none", "level_1_presence", "level_2_checksum"]
+IntegrityStatusLiteral = Literal[
+    "not_checked",
+    "presence_verified",
+    "checksum_verified",
+    "missing",
+    "size_mismatch",
+    "checksum_mismatch",
+    "invalid_metadata",
+    "unavailable",
+]
+
+
+class MaterializationSummarySchema(BaseModel):
+    """Compact materialization summary omitting large schema and provenance JSON payloads."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    materialization_id: str = Field(min_length=1)
+    source_snapshot_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    status: Literal["succeeded", "failed"]
+    processing_status: ProcessingStatusLiteral
+    connector_version: str = Field(min_length=1)
+    canonical_version: str = Field(min_length=1)
+    source_format: Literal["csv", "xlsx"]
+    config_fingerprint: str = Field(min_length=64, max_length=64)
+    schema_fingerprint: str | None = None
+    derived_artifact_id: str | None = None
+    derived_byte_size: int | None = None
+    derived_sha256_hex: str | None = None
+    row_count: int | None = None
+    column_count: int | None = None
+    error_code: str | None = None
+    diagnostics: DiagnosticsSummarySchema
+    created_at_utc: dt.datetime
+    completed_at_utc: dt.datetime
+    integrity_status: IntegrityStatusLiteral
+    integrity_check_level: IntegrityLevelLiteral
+
+
+class SnapshotBriefSchema(BaseModel):
+    """Compact source snapshot descriptor embedded in dataset registry and detail responses."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str = Field(min_length=1)
+    source_artifact_id: str = Field(min_length=1)
+    original_filename: str = Field(min_length=1)
+    source_format: Literal["csv", "xlsx"]
+    byte_size: int = Field(ge=0)
+    sha256_hex: str = Field(min_length=64, max_length=64)
+    created_at_utc: dt.datetime
+
+
+class LatestSuccessfulMaterializationRefSchema(BaseModel):
+    """Explicit newest successful materialization reference (never implied as user-approved)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    materialization_id: str = Field(min_length=1)
+    source_snapshot_id: str = Field(min_length=1)
+    derived_artifact_id: str = Field(min_length=1)
+    row_count: int = Field(ge=0)
+    column_count: int = Field(ge=0)
+    derived_byte_size: int = Field(ge=0)
+    derived_sha256_hex: str = Field(min_length=64, max_length=64)
+    connector_version: str = Field(min_length=1)
+    canonical_version: str = Field(min_length=1)
+    config_fingerprint: str = Field(min_length=64, max_length=64)
+    schema_fingerprint: str = Field(min_length=64, max_length=64)
+    created_at_utc: dt.datetime
+    matches_latest_source: bool
+    selection_basis: Literal["most_recent_successful_by_created_at_desc"]
+
+
+class DatasetSummarySchema(BaseModel):
+    """Paginated dataset registry entry distinguishing latest source from latest success."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    created_at_utc: dt.datetime
+    updated_at_utc: dt.datetime
+    snapshot_count: int = Field(ge=0)
+    successful_materialization_count: int = Field(ge=0)
+    latest_source_snapshot: SnapshotBriefSchema | None = None
+    latest_source_processing_status: ProcessingStatusLiteral
+    latest_source_attempt: MaterializationSummarySchema | None = None
+    latest_successful_materialization: LatestSuccessfulMaterializationRefSchema | None = None
+    integrity_status: IntegrityStatusLiteral
+    integrity_check_level: IntegrityLevelLiteral
+
+
+class DatasetRegistryResponse(BaseModel):
+    """Keyset-paginated dataset registry envelope."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[DatasetSummarySchema]
+    limit: int = Field(ge=1, le=100)
+    sort: Literal["created_desc"]
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class DatasetDetailResponse(BaseModel):
+    """Detailed dataset overview with bounded Level 1 presence verification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    created_at_utc: dt.datetime
+    updated_at_utc: dt.datetime
+    snapshot_count: int = Field(ge=0)
+    successful_materialization_count: int = Field(ge=0)
+    latest_source_snapshot: SnapshotBriefSchema | None = None
+    latest_source_processing_status: ProcessingStatusLiteral
+    latest_source_integrity_status: IntegrityStatusLiteral
+    latest_source_integrity_level: IntegrityLevelLiteral
+    latest_source_attempt: MaterializationSummarySchema | None = None
+    latest_successful_materialization: LatestSuccessfulMaterializationRefSchema | None = None
+    latest_successful_integrity_status: IntegrityStatusLiteral
+    latest_successful_integrity_level: IntegrityLevelLiteral
+
+
+class SnapshotHistoryItemSchema(BaseModel):
+    """Source snapshot item in dataset snapshot history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    source_artifact_id: str = Field(min_length=1)
+    original_filename: str = Field(min_length=1)
+    source_format: Literal["csv", "xlsx"]
+    byte_size: int = Field(ge=0)
+    sha256_hex: str = Field(min_length=64, max_length=64)
+    created_at_utc: dt.datetime
+    processing_status: ProcessingStatusLiteral
+    attempt_count: int = Field(ge=0)
+    latest_attempt: MaterializationSummarySchema | None = None
+    latest_successful_materialization_id: str | None = None
+    integrity_status: IntegrityStatusLiteral
+    integrity_check_level: IntegrityLevelLiteral
+
+
+class SnapshotHistoryResponse(BaseModel):
+    """Paginated source snapshot history for one dataset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str = Field(min_length=1)
+    items: list[SnapshotHistoryItemSchema]
+    limit: int = Field(ge=1, le=100)
+    sort: Literal["created_desc"]
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class SnapshotDetailResponse(BaseModel):
+    """Detailed single source snapshot metadata and Level 1 availability."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    dataset_name: str = Field(min_length=1)
+    source_artifact_id: str = Field(min_length=1)
+    original_filename: str = Field(min_length=1)
+    source_format: Literal["csv", "xlsx"]
+    byte_size: int = Field(ge=0)
+    sha256_hex: str = Field(min_length=64, max_length=64)
+    created_at_utc: dt.datetime
+    processing_status: ProcessingStatusLiteral
+    attempt_count: int = Field(ge=0)
+    succeeded_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    source_integrity_status: IntegrityStatusLiteral
+    source_integrity_level: IntegrityLevelLiteral
+    latest_attempt: MaterializationSummarySchema | None = None
+    latest_successful_materialization: MaterializationSummarySchema | None = None
+
+
+class MaterializationHistoryResponse(BaseModel):
+    """Paginated connector materialization history for a source snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    status_filter: Literal["succeeded", "failed"] | None = None
+    items: list[MaterializationSummarySchema]
+    limit: int = Field(ge=1, le=100)
+    sort: Literal["created_desc"]
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class MaterializationDetailResponse(BaseModel):
+    """Complete validated materialization details with Level 1 artifact checks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    materialization_id: str = Field(min_length=1)
+    source_snapshot_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    source_artifact_id: str = Field(min_length=1)
+    source_sha256_hex: str = Field(min_length=64, max_length=64)
+    status: Literal["succeeded", "failed"]
+    processing_status: ProcessingStatusLiteral
+    connector_version: str = Field(min_length=1)
+    canonical_version: str = Field(min_length=1)
+    source_format: Literal["csv", "xlsx"]
+    config_fingerprint: str = Field(min_length=64, max_length=64)
+    connector_config: dict[str, Any]
+    schema_fingerprint: str | None = None
+    derived_artifact_id: str | None = None
+    derived_byte_size: int | None = None
+    derived_sha256_hex: str | None = None
+    row_count: int | None = None
+    column_count: int | None = None
+    error_code: str | None = None
+    diagnostics: DiagnosticsSummarySchema
+    provenance: dict[str, Any] | None = None
+    created_at_utc: dt.datetime
+    completed_at_utc: dt.datetime
+    source_integrity_status: IntegrityStatusLiteral
+    source_integrity_level: IntegrityLevelLiteral
+    derived_integrity_status: IntegrityStatusLiteral
+    derived_integrity_level: IntegrityLevelLiteral
+
+
+class SchemaColumnSchema(BaseModel):
+    """Ordered canonical String column metadata entry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    position: int = Field(ge=0)
+    source_column_ref: str = Field(min_length=1)
+    dtype: Literal["String"]
+    nullable: bool
+
+
+class RegisteredSchemaResponse(BaseModel):
+    """Validated persisted canonical schema metadata (not freshly hashed/read from Parquet)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    materialization_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    source_snapshot_id: str = Field(min_length=1)
+    schema_fingerprint: str = Field(min_length=64, max_length=64)
+    canonical_version: str = Field(min_length=1)
+    connector_version: str = Field(min_length=1)
+    source_format: Literal["csv", "xlsx"]
+    nullability_policy: Literal["all_nullable_string"]
+    has_header: bool
+    header_row_index: int = Field(ge=1)
+    date_system: Literal["1900", "1904"] | None = None
+    resolved_delimiter: str | None = None
+    selected_sheet_name: str | None = None
+    column_count: int = Field(ge=1)
+    row_count: int = Field(ge=0)
+    columns: list[SchemaColumnSchema]
+    provenance_summary: dict[str, Any] | None = None
+    schema_source: Literal["registered_metadata"]
+
+
+class PreviewSourcePositionSchema(BaseModel):
+    """Authoritative source-row coordinate mapping for one canonical preview row."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_format: Literal["csv", "xlsx"]
+    logical_record_number: int | None = None
+    physical_line_number: int | None = None
+    physical_line_known: bool
+    worksheet_name: str | None = None
+    worksheet_row_number: int | None = None
+    header_row_index: int = Field(ge=1)
+    has_header: bool
+
+
+class PreviewRowSchema(BaseModel):
+    """Single canonical preview row preserving null vs empty-string cells."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_row_index: int = Field(ge=0)
+    source_position: PreviewSourcePositionSchema
+    values: list[str | None]
+
+
+class TruncatedCellDescriptorSchema(BaseModel):
+    """Explicit preview-only UTF-8 shortening metadata without mutating canonical data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_row_index: int = Field(ge=0)
+    projected_column_index: int = Field(ge=0)
+    original_utf8_bytes: int = Field(ge=1)
+    returned_utf8_bytes: int = Field(ge=0)
+    truncated: Literal[True]
+
+
+class CanonicalPreviewResponse(BaseModel):
+    """Verified, size-bounded canonical Parquet preview payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str = Field(min_length=1)
+    source_snapshot_id: str = Field(min_length=1)
+    materialization_id: str = Field(min_length=1)
+    derived_artifact_id: str = Field(min_length=1)
+    schema_fingerprint: str = Field(min_length=64, max_length=64)
+    canonical_version: str = Field(min_length=1)
+    connector_version: str = Field(min_length=1)
+    source_format: Literal["csv", "xlsx"]
+    integrity_check_level: Literal["level_2_checksum"]
+    integrity_status: Literal["checksum_verified"]
+    provenance_granularity: Literal[
+        "csv_logical_record", "xlsx_worksheet_row_with_column_summary_only"
+    ]
+    total_rows: int = Field(ge=0)
+    total_columns: int = Field(ge=1)
+    selected_columns: list[SchemaColumnSchema]
+    default_columns_applied: bool
+    omitted_default_columns: int = Field(ge=0)
+    offset: int = Field(ge=0)
+    requested_limit: int = Field(ge=1)
+    returned_rows: int = Field(ge=0)
+    rows: list[PreviewRowSchema]
+    truncated_cells: list[TruncatedCellDescriptorSchema]
+    has_more: bool
+    next_offset: int | None = None
+    response_budget_limited: bool
+    serialized_bytes: int = Field(ge=1)

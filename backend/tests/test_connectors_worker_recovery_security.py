@@ -321,7 +321,7 @@ def test_worker_timeout_kill_cancellation_and_corrupt_ipc(
                 target_parquet_path=st2 / "out.parquet",
                 connector_config=ConnectorConfig(source_format="csv"),
                 ingestion_policy=cfg.ingestion_policy,
-                connector_policy=cfg.connector_policy,
+                connector_policy=ConnectorResourcePolicy(worker_deadline_seconds=5.0),
                 worker_module="corrupt_worker",
             )
 

@@ -164,3 +164,32 @@ def verify_mutation_request(
         raise UnauthorizedMutationError("Missing local mutation token.")
     if not hmac.compare_digest(supplied_token.encode("utf-8"), expected_token.encode("utf-8")):
         raise UnauthorizedMutationError("Invalid local mutation token.")
+
+
+METADATA_READ_SECURITY_HEADERS: dict[str, str] = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, private",
+    "Pragma": "no-cache",
+    "Vary": "Origin, Sec-Fetch-Site",
+}
+
+
+def verify_metadata_read_request(request: Request, config: AppConfig) -> None:
+    """Prevent explicit cross-origin browser metadata reads while allowing local UI and CLI."""
+    request.state.apply_metadata_read_headers = True
+    verify_no_duplicate_headers(
+        request,
+        ("origin", "referer", "sec-fetch-site", "sec-fetch-mode"),
+    )
+    sec_fetch_site = request.headers.get("Sec-Fetch-Site")
+    if sec_fetch_site is not None:
+        norm = sec_fetch_site.strip().lower()
+        if norm not in {"same-origin", "none"}:
+            raise UnauthorizedMutationError(
+                "Cross-site browser metadata requests are not permitted."
+            )
+
+    raw_origin = request.headers.get("Origin")
+    if raw_origin is not None:
+        origin = extract_exact_origin(raw_origin, header_name="Origin")
+        if origin not in set(config.trusted_origins):
+            raise UnauthorizedMutationError("Untrusted Origin on metadata read request.")
