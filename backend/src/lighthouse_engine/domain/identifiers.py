@@ -109,3 +109,10 @@ class DeletionOperationId(_OpaqueId):
     """Opaque validated dataset deletion operation identifier."""
 
     _kind: str = "deletion_operation"
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileId(_OpaqueId):
+    """Opaque validated aggregate profiling record identifier."""
+
+    _kind: str = "profile"

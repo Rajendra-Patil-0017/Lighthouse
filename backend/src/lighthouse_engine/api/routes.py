@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 from collections.abc import AsyncIterator
 from typing import Literal, cast
@@ -39,6 +40,11 @@ from lighthouse_engine.api.schemas import (
     MaterializationSummarySchema,
     MaterializeSnapshotRequest,
     MutationTokenResponse,
+    ProfilingDetailResponse,
+    ProfilingExecutionResponse,
+    ProfilingHistoryItemSchema,
+    ProfilingHistoryResponse,
+    ProfilingRequest,
     ReadinessChecks,
     ReadinessResponse,
     RegisteredSchemaResponse,
@@ -88,6 +94,11 @@ from lighthouse_engine.application.ingestion import (
     execute_ingestion_from_async_stream,
 )
 from lighthouse_engine.application.previews import get_materialization_preview_async
+from lighthouse_engine.application.profiling import (
+    execute_manual_profile_async,
+    get_profile_detail_sync,
+    list_profile_history_sync,
+)
 from lighthouse_engine.config import OWNED_SUBDIRECTORIES, AppConfig
 from lighthouse_engine.domain.connectors import ConnectorConfig
 from lighthouse_engine.domain.deletion import (
@@ -98,6 +109,7 @@ from lighthouse_engine.domain.identifiers import (
     DatasetId,
     DeletionOperationId,
     MaterializationId,
+    ProfileId,
     SnapshotId,
 )
 from lighthouse_engine.domain.ingestion import (
@@ -105,6 +117,7 @@ from lighthouse_engine.domain.ingestion import (
     parse_optional_dataset_name_header,
     validate_idempotency_key,
 )
+from lighthouse_engine.domain.profiling import SemanticProfilingConfiguration
 from lighthouse_engine.errors import (
     InvalidInputError,
     PayloadTooLargeError,
@@ -1073,6 +1086,182 @@ async def get_materialization_preview(
     )
 
 
+@router.post(
+    "/materializations/{materialization_id}/profiles",
+    response_model=ProfilingExecutionResponse,
+    summary="Explicitly execute or reuse a verified aggregate profile",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        408: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def post_materialization_profile(
+    request: Request,
+    materialization_id: str,
+) -> JSONResponse:
+    """Create or reuse one exact aggregate profile for a succeeded materialization."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    expected_token = cast(str, getattr(request.app.state, "mutation_token", ""))
+    verify_mutation_request(request, config, expected_token=expected_token)
+    _reject_unknown_query_params(request, frozenset())
+    body = await _parse_bounded_json_body(request, ProfilingRequest, max_bytes=16_384)
+    semantic_config = SemanticProfilingConfiguration(
+        potential_missing_markers=(
+            body.potential_missing_markers
+            if body.potential_missing_markers is not None
+            else SemanticProfilingConfiguration().potential_missing_markers
+        ),
+        max_scientific_exponent_analysis=body.max_scientific_exponent_analysis,
+    )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    result = await execute_manual_profile_async(
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        configuration=semantic_config,
+    )
+    record = result.record
+    dataset = result.payload.get("structural_profile", {}).get("dataset", {})
+    summary = {
+        "total_rows": dataset.get("total_rows"),
+        "total_columns": dataset.get("total_columns"),
+        "total_cells": dataset.get("total_cells"),
+        "profile_schema_version": result.payload.get("profile_schema_version"),
+    }
+    payload = ProfilingExecutionResponse(
+        profile_id=str(record.id),
+        dataset_id=str(record.dataset_id),
+        source_snapshot_id=str(record.source_snapshot_id),
+        materialization_id=str(record.materialization_id),
+        profile_identity_fingerprint=record.profile_identity_fingerprint,
+        configuration_fingerprint=record.configuration_fingerprint,
+        algorithm_version=record.algorithm_version,
+        result_schema_version=record.result_schema_version,
+        created_at_utc=record.created_at_utc,
+        reused=result.reused,
+        profile_byte_size=record.profile_byte_size,
+        profile_result_sha256=record.profile_result_sha256,
+        summary=summary,
+    ).model_dump(mode="json")
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+        status_code=200 if result.reused else 201,
+    )
+
+
+@router.get(
+    "/materializations/{materialization_id}/profiles",
+    response_model=ProfilingHistoryResponse,
+    summary="List bounded profile history for one materialization",
+)
+async def get_materialization_profiles(
+    request: Request,
+    materialization_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor"}))
+    if limit is None:
+        limit = config.production_profiling_policy.default_history_limit
+    if (
+        isinstance(limit, bool)
+        or not 1 <= limit <= config.production_profiling_policy.max_history_limit
+    ):
+        raise InvalidInputError(
+            "Profile history limit is outside the configured range.",
+            context={"field": "limit"},
+        )
+    cursor_created: dt.datetime | None = None
+    cursor_id: str | None = None
+    if cursor is not None:
+        parts = cursor.split("|", 1)
+        if len(parts) != 2:
+            raise InvalidInputError("Invalid profile history cursor.")
+        try:
+            cursor_created = dt.datetime.fromisoformat(parts[0])
+        except ValueError as exc:
+            raise InvalidInputError("Invalid profile history cursor timestamp.") from exc
+        cursor_id = parts[1]
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_profile_history_sync,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        limit=limit,
+        cursor_created_at=cursor_created,
+        cursor_id=cursor_id,
+    )
+    payload = ProfilingHistoryResponse(
+        items=[
+            ProfilingHistoryItemSchema(
+                profile_id=str(record.id),
+                profile_identity_fingerprint=record.profile_identity_fingerprint,
+                configuration_fingerprint=record.configuration_fingerprint,
+                algorithm_version=record.algorithm_version,
+                result_schema_version=record.result_schema_version,
+                profile_byte_size=record.profile_byte_size,
+                profile_result_sha256=record.profile_result_sha256,
+                created_at_utc=record.created_at_utc,
+            )
+            for record in page.items
+        ],
+        next_cursor=page.next_cursor,
+    ).model_dump(mode="json")
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+    )
+
+
+@router.get(
+    "/profiles/{profile_id}",
+    response_model=ProfilingDetailResponse,
+    summary="Retrieve one complete validated aggregate profile",
+)
+async def get_profile_detail(
+    request: Request,
+    profile_id: str,
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    record, payload = await asyncio.to_thread(
+        get_profile_detail_sync,
+        config,
+        sf,
+        profile_id=ProfileId(profile_id),
+    )
+    detail = ProfilingDetailResponse(
+        profile_id=str(record.id),
+        dataset_id=str(record.dataset_id),
+        source_snapshot_id=str(record.source_snapshot_id),
+        materialization_id=str(record.materialization_id),
+        profile_identity_fingerprint=record.profile_identity_fingerprint,
+        configuration_fingerprint=record.configuration_fingerprint,
+        algorithm_version=record.algorithm_version,
+        result_schema_version=record.result_schema_version,
+        created_at_utc=record.created_at_utc,
+        profile_byte_size=record.profile_byte_size,
+        profile_result_sha256=record.profile_result_sha256,
+        profile=payload,
+    ).model_dump(mode="json")
+    return _metadata_json_response(
+        detail,
+        request_id=resolve_request_id(request),
+    )
+
+
 @router.get(
     "/datasets/{dataset_id}/deletion-plan",
     response_model=DatasetDeletionPlanResponse,
@@ -1125,6 +1314,7 @@ async def get_dataset_deletion_plan(
             ),
             succeeded_materialization_count=len(inv.succeeded_materialization_ids),
             failed_materialization_count=len(inv.failed_materialization_ids),
+            profile_record_count=inv.profile_record_count,
             total_artifact_count=len(inv.artifacts),
             artifact_counts_by_category=dict(inv.artifact_counts_by_category),
             present_artifact_count=inv.present_artifact_count,

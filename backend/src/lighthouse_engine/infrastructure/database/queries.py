@@ -28,6 +28,7 @@ from lighthouse_engine.infrastructure.database.models import (
     ConnectorMaterializationORM,
     DatasetORM,
     IngestionRecordORM,
+    ProfilingRecordORM,
     SourceSnapshotORM,
 )
 from lighthouse_engine.infrastructure.database.repositories import (
@@ -699,6 +700,7 @@ class DatasetDeletionDependencyBundle:
     artifacts: tuple[ArtifactRecord, ...]
     db_blockers: tuple[DeletionPlanIssue, ...]
     same_content_other_dataset_artifact_count: int
+    profile_ids: tuple[str, ...] = ()
 
 
 def _chunked_values(values: Sequence[str], size: int = 400) -> list[list[str]]:
@@ -1008,6 +1010,40 @@ def discover_dataset_deletion_dependencies_tx(
                     )
                 )
 
+        profile_ids: list[str] = [
+            str(row.id)
+            for row in session.scalars(
+                select(ProfilingRecordORM)
+                .where(ProfilingRecordORM.dataset_id == ds_str)
+                .order_by(ProfilingRecordORM.id.asc())
+                .limit(max_dependency_records + 1)
+            ).all()
+        ]
+        _raise_if_dependency_limit_exceeded(
+            len(artifact_map)
+            + len(snapshot_map)
+            + len(ingestion_map)
+            + len(mat_map)
+            + len(profile_ids),
+            max_dependency_records,
+        )
+        for profile_row in session.scalars(
+            select(ProfilingRecordORM).where(ProfilingRecordORM.dataset_id == ds_str)
+        ).all():
+            if (
+                profile_row.source_snapshot_id not in snapshot_map
+                or profile_row.materialization_id not in mat_map
+                or profile_row.canonical_artifact_id not in artifact_map
+            ):
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="BROKEN_PROFILING_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message="Profiling record references missing dataset-owned metadata.",
+                        entity_type="profiling_record",
+                    )
+                )
+
         return DatasetDeletionDependencyBundle(
             dataset=dataset,
             source_snapshots=tuple(sorted(snapshot_map.values(), key=lambda s: str(s.id))),
@@ -1016,4 +1052,5 @@ def discover_dataset_deletion_dependencies_tx(
             artifacts=tuple(sorted(artifact_map.values(), key=lambda a: str(a.id))),
             db_blockers=tuple(db_blockers),
             same_content_other_dataset_artifact_count=same_content_other_count,
+            profile_ids=tuple(sorted(profile_ids)),
         )

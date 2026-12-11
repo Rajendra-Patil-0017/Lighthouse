@@ -328,6 +328,67 @@ class StructuralProfilingPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class ProductionProfilingPolicy:
+    """Validated resource and execution bounds for supervised production profiling."""
+
+    max_concurrent_profiles: int = 1
+    worker_deadline_seconds: float = 120.0
+    worker_kill_grace_seconds: float = 2.0
+    polars_max_threads: int = 2
+    max_decoded_string_bytes: int = 134_217_728
+    max_profile_json_bytes: int = 1_048_576
+    max_worker_request_bytes: int = 262_144
+    max_worker_response_bytes: int = 1_573_288
+    windows_process_memory_limit_bytes: int | None = 536_870_912
+    max_history_limit: int = 100
+    default_history_limit: int = 20
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent_profiles != 1:
+            raise InvalidConfigurationError(
+                "max_concurrent_profiles must remain 1 in local foundation mode.",
+            )
+        int_checks = (
+            ("polars_max_threads", self.polars_max_threads, 1),
+            ("max_decoded_string_bytes", self.max_decoded_string_bytes, 1),
+            ("max_profile_json_bytes", self.max_profile_json_bytes, 1_024),
+            ("max_worker_request_bytes", self.max_worker_request_bytes, 1_024),
+            ("max_worker_response_bytes", self.max_worker_response_bytes, 1_024),
+            ("max_history_limit", self.max_history_limit, 1),
+            ("default_history_limit", self.default_history_limit, 1),
+        )
+        for name, val, min_val in int_checks:
+            if isinstance(val, bool) or not isinstance(val, int) or val < min_val:
+                raise InvalidConfigurationError(
+                    f"ProductionProfilingPolicy.{name} must be >= {min_val}.",
+                    context={"field": name},
+                )
+        if self.default_history_limit > self.max_history_limit:
+            raise InvalidConfigurationError(
+                "default_history_limit cannot exceed max_history_limit.",
+            )
+        if self.windows_process_memory_limit_bytes is not None:
+            memory_val = self.windows_process_memory_limit_bytes
+            if (
+                isinstance(memory_val, bool)
+                or not isinstance(memory_val, int)
+                or memory_val < 67_108_864
+            ):
+                raise InvalidConfigurationError(
+                    "windows_process_memory_limit_bytes is below the supported minimum.",
+                )
+        for name, float_val in (
+            ("worker_deadline_seconds", self.worker_deadline_seconds),
+            ("worker_kill_grace_seconds", self.worker_kill_grace_seconds),
+        ):
+            if isinstance(float_val, bool) or float(float_val) <= 0.0:
+                raise InvalidConfigurationError(
+                    f"ProductionProfilingPolicy.{name} must be positive.",
+                    context={"field": name},
+                )
+
+
+@dataclass(frozen=True, slots=True)
 class DeletionPlanningPolicy:
     """Bounds and confirmation-token parameters for Part 2.4.1 deletion planning."""
 
@@ -441,6 +502,9 @@ class AppConfig:
     preview_policy: PreviewResourcePolicy = field(default_factory=PreviewResourcePolicy)
     deletion_policy: DeletionPlanningPolicy = field(default_factory=DeletionPlanningPolicy)
     profiling_policy: StructuralProfilingPolicy = field(default_factory=StructuralProfilingPolicy)
+    production_profiling_policy: ProductionProfilingPolicy = field(
+        default_factory=ProductionProfilingPolicy
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace_root, Path):
@@ -493,6 +557,7 @@ class AppConfig:
         preview_policy: PreviewResourcePolicy | None = None,
         deletion_policy: DeletionPlanningPolicy | None = None,
         profiling_policy: StructuralProfilingPolicy | None = None,
+        production_profiling_policy: ProductionProfilingPolicy | None = None,
         env: Mapping[str, str] | None = None,
     ) -> AppConfig:
         """Construct configuration from explicit override, LIGHTHOUSE_WORKSPACE, or OS default."""
@@ -521,6 +586,9 @@ class AppConfig:
             preview_policy=preview_policy or PreviewResourcePolicy(),
             deletion_policy=deletion_policy or DeletionPlanningPolicy(),
             profiling_policy=profiling_policy or StructuralProfilingPolicy(),
+            production_profiling_policy=(
+                production_profiling_policy or ProductionProfilingPolicy()
+            ),
         )
 
     def initialize_workspace(self) -> WorkspaceLayout:

@@ -47,8 +47,10 @@
 
 | Part | Title | Status | Notes |
 |---|---|---|---|
-| 3.1 | Data profiling engine | PARTIAL | `3.1.1` structural profiling foundation complete pending developer review; `3.1.2`–`3.1.4` not started. |
+| 3.1 | Data profiling engine | PARTIAL | `3.1.1` structural profiling foundation complete pending developer review; `3.1.2` semantic/statistical foundation complete pending developer review; `3.1.3` production profiling service complete pending developer review; `3.1.4` not started. |
 | 3.1.1 | Structural profiling and completeness | COMPLETE (pending developer review) | Versioned typed configuration/result contracts, deterministic fingerprints, full nullable-String Parquet aggregates, mutually exclusive structural categories, candidate missing-marker observations, strict invariants, bounded computation and synthetic benchmark. No persistence, API or automatic execution. |
+| 3.1.2 | Semantic analysis and aggregate statistics | COMPLETE (pending developer review) | Versioned semantic contracts, numeric/Boolean/date evidence, representation-risk observations, exact cardinality and duplicate-row aggregates, unlabelled frequency buckets, Unicode code-point and UTF-8 length statistics. No persistence, API or automatic execution. |
+| 3.1.3 | Production profiling service | COMPLETE (pending developer review) | Manual profiling API, verified canonical staging, supervised worker execution, bounded IPC, SQLite profile persistence and exact reuse, startup reconciliation, and dataset deletion integration. |
 | 3.2 | Data quality scoring | NOT STARTED | |
 | 3.3 | Transformation engine | NOT STARTED | Six deterministic operations finalized prior to build. |
 | 3.4 | Recommendation and preview engine | NOT STARTED | |

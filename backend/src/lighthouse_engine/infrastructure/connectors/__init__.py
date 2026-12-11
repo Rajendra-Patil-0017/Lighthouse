@@ -10,9 +10,11 @@ from lighthouse_engine.infrastructure.connectors.parquet_writer import (
 )
 from lighthouse_engine.infrastructure.connectors.worker import (
     PreviewWorkerOutput,
+    ProfilingWorkerOutput,
     WorkerExecutionOutput,
     run_isolated_connector_worker,
     run_isolated_preview_worker,
+    run_isolated_profiling_worker,
 )
 from lighthouse_engine.infrastructure.connectors.xlsx_connector import (
     discover_xlsx_workbook,
@@ -22,6 +24,7 @@ from lighthouse_engine.infrastructure.connectors.xlsx_connector import (
 __all__ = [
     "BatchedParquetSink",
     "PreviewWorkerOutput",
+    "ProfilingWorkerOutput",
     "WorkerExecutionOutput",
     "detect_csv_delimiter",
     "discover_xlsx_workbook",
@@ -29,5 +32,6 @@ __all__ = [
     "extract_xlsx_to_parquet",
     "run_isolated_connector_worker",
     "run_isolated_preview_worker",
+    "run_isolated_profiling_worker",
     "verify_parquet_roundtrip",
 ]

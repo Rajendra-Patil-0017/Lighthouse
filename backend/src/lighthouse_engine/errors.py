@@ -59,6 +59,12 @@ class ErrorCode(StrEnum):
 
     # Part 3.1.1 structural profiling
     PROFILING_RESOURCE_LIMIT_EXCEEDED = "PROFILING_RESOURCE_LIMIT_EXCEEDED"
+    PROFILING_BUSY = "PROFILING_BUSY"
+    PROFILING_TIMEOUT = "PROFILING_TIMEOUT"
+    PROFILING_CANCELLED = "PROFILING_CANCELLED"
+    PROFILING_WORKER_FAILED = "PROFILING_WORKER_FAILED"
+    PROFILING_INVALID_RESULT = "PROFILING_INVALID_RESULT"
+    PROFILE_INTEGRITY_FAILED = "PROFILE_INTEGRITY_FAILED"
 
 
 class LighthouseError(Exception):
@@ -257,6 +263,42 @@ class PreviewBusyError(LighthouseError):
     """Raised when another active preview or workspace operation prevents starting preview."""
 
     default_code = ErrorCode.PREVIEW_BUSY
+
+
+class ProfilingBusyError(LighthouseError):
+    """Raised when another active workspace operation prevents profiling."""
+
+    default_code = ErrorCode.PROFILING_BUSY
+
+
+class ProfilingTimeoutError(LighthouseError):
+    """Raised when supervised profiling exceeds its documented worker deadline."""
+
+    default_code = ErrorCode.PROFILING_TIMEOUT
+
+
+class ProfilingCancelledError(LighthouseError):
+    """Raised when an established profiling cancellation prevents publication."""
+
+    default_code = ErrorCode.PROFILING_CANCELLED
+
+
+class ProfilingWorkerFailedError(LighthouseError):
+    """Raised when the profiling subprocess fails or cannot establish a valid exit."""
+
+    default_code = ErrorCode.PROFILING_WORKER_FAILED
+
+
+class ProfilingInvalidResultError(LighthouseError):
+    """Raised when an isolated worker result is malformed or contradictory."""
+
+    default_code = ErrorCode.PROFILING_INVALID_RESULT
+
+
+class ProfileIntegrityFailedError(LighthouseError):
+    """Raised when persisted aggregate profile integrity cannot be established."""
+
+    default_code = ErrorCode.PROFILE_INTEGRITY_FAILED
 
 
 class DeletionBusyError(LighthouseError):

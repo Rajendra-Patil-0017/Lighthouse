@@ -235,6 +235,75 @@ class ConnectorMaterializationORM(Base):
     completed_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
 
 
+class ProfilingRecordORM(Base):
+    """Persistent validated aggregate profile bound to one exact materialization."""
+
+    __tablename__ = "profiling_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "profile_identity_fingerprint",
+            name="uq_profiling_records_identity",
+        ),
+        CheckConstraint(
+            "length(canonical_artifact_sha256) = 64",
+            name="ck_profiling_artifact_sha256_length",
+        ),
+        CheckConstraint(
+            "length(canonical_schema_fingerprint) = 64",
+            name="ck_profiling_schema_fingerprint_length",
+        ),
+        CheckConstraint(
+            "length(configuration_fingerprint) = 64",
+            name="ck_profiling_config_fingerprint_length",
+        ),
+        CheckConstraint(
+            "length(profile_identity_fingerprint) = 64",
+            name="ck_profiling_identity_fingerprint_length",
+        ),
+        CheckConstraint(
+            "length(profile_result_sha256) = 64",
+            name="ck_profiling_result_sha256_length",
+        ),
+        CheckConstraint("profile_byte_size >= 0", name="ck_profiling_byte_size_non_negative"),
+        Index(
+            "ix_profiling_records_materialization_created", "materialization_id", "created_at_utc"
+        ),
+        Index("ix_profiling_records_dataset_created", "dataset_id", "created_at_utc"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    source_snapshot_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("source_snapshots.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    materialization_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("connector_materializations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    canonical_artifact_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    canonical_artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonical_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    algorithm_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    result_schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_identity_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_json: Mapped[str] = mapped_column(Text, nullable=False)
+    profile_result_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
 class DeletionOperationORM(Base):
     """Durable crash-safe deletion journal surviving target dataset metadata removal."""
 

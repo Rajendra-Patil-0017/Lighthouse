@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from lighthouse_engine import __version__
 from lighthouse_engine.api.error_handlers import register_exception_handlers, resolve_request_id
 from lighthouse_engine.api.routes import router as v1_router
+from lighthouse_engine.application.profiling import reconcile_profiling_staging
 from lighthouse_engine.config import AppConfig
 from lighthouse_engine.infrastructure.database import (
     DbSessionFactory,
@@ -67,6 +68,7 @@ def create_app(
                 )
                 app_instance.state.storage_integrity_ok = rec_report.storage_healthy
                 app_instance.state.last_reconciliation = rec_report
+                profile_rec = reconcile_profiling_staging(resolved_config)
                 if app_logger is not None:
                     log_event(
                         app_logger,
@@ -76,6 +78,8 @@ def create_app(
                             "stage": "recovery",
                             "status": "reconciled" if rec_report.storage_healthy else "error",
                             "event_outcome": "success" if rec_report.storage_healthy else "failure",
+                            "profiling_staging_removed": profile_rec["removed"],
+                            "profiling_staging_preserved": profile_rec["preserved"],
                         },
                     )
 

@@ -90,6 +90,78 @@ class MaterializationReceiptResponse(BaseModel):
     created_at_utc: dt.datetime
 
 
+class ProfilingRequest(BaseModel):
+    """Strict manual profiling configuration request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    potential_missing_markers: tuple[str, ...] | None = None
+    max_scientific_exponent_analysis: int = Field(default=10_000, ge=1, le=1_000_000)
+
+
+class ProfilingExecutionResponse(BaseModel):
+    """Compact newly-created or reused production profile receipt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    profile_identity_fingerprint: str
+    configuration_fingerprint: str
+    algorithm_version: str
+    result_schema_version: str
+    created_at_utc: dt.datetime
+    reused: bool
+    profile_byte_size: int = Field(ge=0)
+    profile_result_sha256: str
+    summary: dict[str, Any]
+
+
+class ProfilingHistoryItemSchema(BaseModel):
+    """Compact profile history summary omitting profile_json."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str
+    profile_identity_fingerprint: str
+    configuration_fingerprint: str
+    algorithm_version: str
+    result_schema_version: str
+    profile_byte_size: int = Field(ge=0)
+    profile_result_sha256: str
+    created_at_utc: dt.datetime
+
+
+class ProfilingHistoryResponse(BaseModel):
+    """Bounded profile history page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ProfilingHistoryItemSchema]
+    next_cursor: str | None = None
+
+
+class ProfilingDetailResponse(BaseModel):
+    """Complete validated aggregate profile detail."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    profile_identity_fingerprint: str
+    configuration_fingerprint: str
+    algorithm_version: str
+    result_schema_version: str
+    created_at_utc: dt.datetime
+    profile_byte_size: int = Field(ge=0)
+    profile_result_sha256: str
+    profile: dict[str, Any]
+
+
 class MutationTokenResponse(BaseModel):
     """Short-lived process-scoped local mutation token returned over verified same-origin API."""
 
@@ -560,6 +632,7 @@ class DeletionImpactSummarySchema(BaseModel):
     materialization_count: int = Field(ge=0)
     succeeded_materialization_count: int = Field(ge=0)
     failed_materialization_count: int = Field(ge=0)
+    profile_record_count: int = Field(default=0, ge=0)
     total_artifact_count: int = Field(ge=0)
     artifact_counts_by_category: dict[str, int]
     present_artifact_count: int = Field(ge=0)

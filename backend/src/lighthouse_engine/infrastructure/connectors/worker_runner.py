@@ -7,7 +7,7 @@ import os
 import sys
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 WORKER_LOCK_FILENAME = ".worker.lock"
 
@@ -144,7 +144,12 @@ def main(argv: list[str] | None = None) -> int:
     worker_lock_handle = _acquire_worker_lock(staging_dir)
 
     # Configure Polars thread pool BEFORE importing Polars anywhere in worker process.
-    policy_block = req.get("preview_policy") or req.get("connector_policy") or {}
+    policy_block = (
+        req.get("profiling_policy")
+        or req.get("preview_policy")
+        or req.get("connector_policy")
+        or {}
+    )
     polars_threads = int(policy_block.get("polars_max_threads", 2))
     os.environ["POLARS_MAX_THREADS"] = str(max(1, polars_threads))
     os.environ["RAYON_NUM_THREADS"] = str(max(1, polars_threads))
@@ -155,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         PreviewResourcePolicy,
     )
     from lighthouse_engine.domain.connectors import ConnectorConfig
-    from lighthouse_engine.errors import LighthouseError
+    from lighthouse_engine.errors import LighthouseError, ProfilingResourceLimitError
     from lighthouse_engine.infrastructure.connectors.csv_connector import extract_csv_to_parquet
     from lighthouse_engine.infrastructure.connectors.preview_reader import (
         read_verified_parquet_preview_page,
@@ -163,6 +168,127 @@ def main(argv: list[str] | None = None) -> int:
     from lighthouse_engine.infrastructure.connectors.xlsx_connector import extract_xlsx_to_parquet
 
     try:
+        if req.get("operation") == "profiling":
+            import polars as pl
+
+            from lighthouse_engine.domain.connectors import (
+                CANONICAL_REPRESENTATION_VERSION,
+                CanonicalSchema,
+                SchemaColumn,
+            )
+            from lighthouse_engine.domain.profiling import (
+                SemanticProfilingConfiguration,
+            )
+            from lighthouse_engine.infrastructure.profiling import profile_canonical_extended
+
+            policy_raw = req["profiling_policy"]
+            parquet_path = Path(req["parquet_path"])
+            staging_dir = Path(req["staging_dir"])
+            release_path = staging_dir / ".profiling_job_release"
+            deadline = __import__("time").monotonic() + 30.0
+            while not release_path.is_file():
+                if __import__("time").monotonic() > deadline:
+                    raise LighthouseError(
+                        "Profiling worker startup handshake timed out.",
+                        internal_detail="startup_handshake",
+                    )
+                __import__("time").sleep(0.01)
+            max_decoded = int(policy_raw["max_decoded_string_bytes"])
+            if parquet_path.stat().st_size > int(policy_raw["max_canonical_parquet_bytes"]):
+                raise ProfilingResourceLimitError(
+                    "Canonical profiling input exceeded the configured size limit.",
+                    internal_detail="resource_limit",
+                )
+            preflight = pl.read_parquet_schema(parquet_path)
+            if len(preflight) > int(policy_raw["max_columns"]):
+                raise ProfilingResourceLimitError(
+                    "Canonical profiling input exceeded the configured column limit.",
+                    internal_detail="resource_limit",
+                )
+            frame = pl.scan_parquet(parquet_path)
+            actual_rows = int(frame.select(pl.len()).collect().item())
+            if actual_rows > int(policy_raw["max_rows"]):
+                raise ProfilingResourceLimitError(
+                    "Canonical profiling input exceeded the configured row limit.",
+                    internal_detail="resource_limit",
+                )
+            if actual_rows * len(preflight) > int(policy_raw["max_cells"]):
+                raise ProfilingResourceLimitError(
+                    "Canonical profiling input exceeded the configured cell limit.",
+                    internal_detail="resource_limit",
+                )
+            byte_exprs = [
+                pl.nth(index).str.len_bytes().cast(pl.UInt64).sum()
+                for index in range(len(preflight))
+            ]
+            if byte_exprs:
+                decoded_counts = frame.select(*byte_exprs).collect()
+                decoded_bytes = sum(
+                    int(decoded_counts.row(0)[index]) for index in range(len(decoded_counts.row(0)))
+                )
+            else:
+                decoded_bytes = 0
+            if decoded_bytes > max_decoded:
+                raise ProfilingResourceLimitError(
+                    "Canonical profiling decoded string workload exceeded the configured limit.",
+                    internal_detail="resource_limit",
+                )
+
+            if req.get("protocol_version") != "lh_profile_worker_v1":
+                raise LighthouseError(
+                    "Unsupported profiling worker protocol.",
+                    internal_detail="protocol_version",
+                )
+
+            schema_raw = req["expected_schema"]
+            columns = tuple(
+                SchemaColumn(
+                    name=str(item["name"]),
+                    position=int(item["position"]),
+                    source_column_ref=str(item["source_column_ref"]),
+                )
+                for item in schema_raw["columns"]
+            )
+            schema = CanonicalSchema(
+                columns=columns,
+                source_format=cast(Literal["csv", "xlsx"], schema_raw["source_format"]),
+                connector_version=str(schema_raw["connector_version"]),
+                canonical_version=str(schema_raw["canonical_version"]),
+                has_header=bool(schema_raw["has_header"]),
+                header_row_index=int(schema_raw["header_row_index"]),
+                nullability_policy=cast(
+                    Literal["all_nullable_string"], schema_raw["nullability_policy"]
+                ),
+            )
+            if schema.canonical_version != CANONICAL_REPRESENTATION_VERSION:
+                raise LighthouseError(
+                    "Unsupported canonical schema version.",
+                    internal_detail="canonical_schema_version",
+                )
+            semantic_raw = dict(req["semantic_configuration"])
+            if isinstance(semantic_raw.get("potential_missing_markers"), list):
+                semantic_raw["potential_missing_markers"] = tuple(
+                    semantic_raw["potential_missing_markers"]
+                )
+            config = SemanticProfilingConfiguration(**semantic_raw)
+            result = profile_canonical_extended(
+                parquet_path,
+                expected_schema=schema,
+                expected_row_count=int(req["expected_row_count"]),
+                configuration=config,
+            )
+            payload = result.to_canonical_dict()
+            _write_result_atomically(
+                res_path,
+                {
+                    "ok": True,
+                    "protocol_version": "lh_profile_worker_v1",
+                    "profile": payload,
+                    "sampled_peak_rss_bytes": _sample_self_peak_rss_bytes(),
+                },
+            )
+            return 0
+
         if req.get("operation") == "preview":
             prev_policy = PreviewResourcePolicy(**req["preview_policy"])
             prev_res = read_verified_parquet_preview_page(

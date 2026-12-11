@@ -1,6 +1,6 @@
 # Lighthouse Persistence & Artifact Storage Foundation (`Part 1.3` + `Parts 2.1–2.4.2`)
 
-> **Scope notice:** Parts 1.3 and 2.1–2.4.3 establish the production SQLite engine, Alembic migrations (`6e11cee40bf5` -> `2a4f9d7c1b08` -> `8b3c1e9f4a12` -> `c4e9a1f2b803` -> `d7f1a2b3c4d5`), relational metadata models, bounded registry/history windows, workspace artifact storage, integrity utilities, exclusive staging, durable deletion journals, exact-token replay evidence, startup reconciliation, and crash-safe execution. See [DATASET_DELETION.md](DATASET_DELETION.md). Profiling/pipeline UI (`Phase 3+`) remains **not implemented**.
+> **Scope notice:** Parts 1.3 and 2.1–2.4.3 establish the production SQLite engine, Alembic migrations (`6e11cee40bf5` -> `2a4f9d7c1b08` -> `8b3c1e9f4a12` -> `c4e9a1f2b803` -> `d7f1a2b3c4d5` -> `e4a1b2c3d4e5`), relational metadata models, bounded registry/history windows, workspace artifact storage, integrity utilities, exclusive staging, durable deletion journals, exact-token replay evidence, startup reconciliation, and crash-safe execution. See [DATASET_DELETION.md](DATASET_DELETION.md). Profiling/pipeline UI (`Phase 3+`) remains **not implemented**.
 
 ## 1. Metadata vs. Artifact Division
 
@@ -30,7 +30,7 @@ flowchart LR
 
 ## 3. Alembic Migration Strategy
 
-- **Configuration**: `backend/alembic.ini` (`script_location = migrations`, `prepend_sys_path = src`, `path_separator = os`), `backend/migrations/env.py` (toggling `PRAGMA foreign_keys = OFF` outside SQLAlchemy autobegin for SQLite batch rebuilds + post-migration `PRAGMA foreign_key_check`), `backend/migrations/script.py.mako`. Revisions are `6e11cee40bf5`, `2a4f9d7c1b08`, `8b3c1e9f4a12`, `c4e9a1f2b803`, and current head `d7f1a2b3c4d5` (exact complete-token replay digest). See [SECURE_INGESTION.md](SECURE_INGESTION.md), [DATA_CONNECTORS.md](DATA_CONNECTORS.md), and [DATASET_DELETION.md](DATASET_DELETION.md).
+- **Configuration**: `backend/alembic.ini` (`script_location = migrations`, `prepend_sys_path = src`, `path_separator = os`), `backend/migrations/env.py` (toggling `PRAGMA foreign_keys = OFF` outside SQLAlchemy autobegin for SQLite batch rebuilds + post-migration `PRAGMA foreign_key_check`), `backend/migrations/script.py.mako`. Revisions are `6e11cee40bf5`, `2a4f9d7c1b08`, `8b3c1e9f4a12`, `c4e9a1f2b803`, and current head `e4a1b2c3d4e5` (exact complete-token replay digest). See [SECURE_INGESTION.md](SECURE_INGESTION.md), [DATA_CONNECTORS.md](DATA_CONNECTORS.md), and [DATASET_DELETION.md](DATASET_DELETION.md).
 - **Startup policy** (`upgrade_database_to_head` / `initialize_database`):
   - Empty / nonexistent database or cleanly downgraded empty `alembic_version` upgrades deterministically to `head`.
   - Unknown tables without `alembic_version`, or an `alembic_version` row not matching any known revision, raise `DataIntegrityError` immediately without dropping, overwriting, or resetting the existing SQLite file.

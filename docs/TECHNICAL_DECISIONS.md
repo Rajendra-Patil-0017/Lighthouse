@@ -326,3 +326,19 @@
 - **Conservative Structural Semantics (`Implemented`)**: Actual null, exact empty string, whitespace-only and non-blank values are mutually exclusive. Candidate missing markers use exact case-insensitive ASCII matching after observational trimming and remain observations within non-blank values.
 - **Privacy and Preservation (`Implemented`)**: Results contain only aggregate counts, ratios and bounded structural metadata. Profiling does not retain raw values or per-value hashes and does not modify source or canonical files.
 - **Scope Boundary**: No profile persistence, migration, API route, automatic execution, production worker, semantic inference, quality scoring or transformations are introduced. Detailed contract is in [architecture/DATA_PROFILING.md](architecture/DATA_PROFILING.md).
+
+### Semantic and Statistical Profiling Foundation (`Part 3.1.2`)
+
+- **Evidence-Only Semantics (`Implemented`)**: Numeric, Boolean and supported date categories are lexical observations, not business-type assignments or transformations.
+- **Fixed ASCII and Unicode Policies (`Implemented`)**: Numeric and marker matching use explicit ASCII grammar; whitespace uses a fixed Unicode White_Space character set.
+- **Exact Cardinality and Duplicates (`Implemented`)**: Cardinality and complete-row duplicate groups use exact canonical equality, preserve null/empty distinctions and never retain group labels or row positions.
+- **Aggregate Privacy (`Implemented`)**: Extended profiles contain only aggregate counts, ratios, length totals and unlabelled distributions.
+- **Scope Boundary**: No profile persistence, API route, automatic execution, worker orchestration, quality scoring or transformations are introduced.
+
+### Production Profiling Service (`Part 3.1.3`)
+
+- **Manual Production Execution (`Implemented`)**: Profiling is initiated only through the materialization profile POST route.
+- **Verified Artifact Staging (`Implemented`)**: A Level 2 checksum copy is exclusive operation-owned staging before supervised execution.
+- **Supervised Worker (`Implemented`)**: Profiling runs in an isolated subprocess with Polars thread configuration, deadline and bounded IPC.
+- **Persistent Aggregate Reuse (`Implemented`)**: Complete profiles are stored in `profiling_records` and exact deterministic identities are reused.
+- **Deletion Integration (`Implemented`)**: Profile dependencies and deletion transaction removal are included in the authoritative dataset lifecycle.

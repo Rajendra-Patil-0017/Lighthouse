@@ -24,6 +24,11 @@ from lighthouse_engine.errors import (
     DataIntegrityError,
     InvalidInputError,
     PayloadTooLargeError,
+    ProfilingCancelledError,
+    ProfilingInvalidResultError,
+    ProfilingResourceLimitError,
+    ProfilingTimeoutError,
+    ProfilingWorkerFailedError,
     WorkerFailedError,
     WorkerTimeoutError,
 )
@@ -77,6 +82,15 @@ def _terminate_and_confirm_exit(
     except OSError:
         pass
     proc.wait(timeout=5.0)
+
+
+def _strict_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON object key.")
+        result[key] = value
+    return result
 
 
 def _serialize_policies(
@@ -161,7 +175,24 @@ def _supervise_worker_json_ipc(
             stderr=stderr_file,
             shell=False,
         )
-        job_handle = _attach_win32_kill_on_close_job(proc.pid) if proc.pid else None
+        process_memory_limit_bytes = (
+            int(request_payload["profiling_policy"]["windows_process_memory_limit_bytes"])
+            if request_payload.get("operation") == "profiling"
+            and request_payload["profiling_policy"].get("windows_process_memory_limit_bytes")
+            is not None
+            else None
+        )
+        job_handle = (
+            _attach_win32_kill_on_close_job(
+                proc.pid,
+                process_memory_limit_bytes=process_memory_limit_bytes,
+            )
+            if proc.pid
+            else None
+        )
+        if request_payload.get("operation") == "profiling":
+            release_path = staging_dir / ".profiling_job_release"
+            release_path.write_bytes(b"release")
         if active_pids is not None and proc.pid is not None:
             active_pids.append(proc.pid)
 
@@ -172,6 +203,10 @@ def _supervise_worker_json_ipc(
                     fault_hook("during_worker_running")
                 if cancel_event is not None and cancel_event.is_set():
                     _terminate_and_confirm_exit(proc, grace_seconds=kill_grace_seconds)
+                    if request_payload.get("operation") == "profiling":
+                        raise ProfilingCancelledError(
+                            "Profiling worker was cancelled before completion."
+                        )
                     raise WorkerFailedError("Isolated worker was cancelled by request abort.")
 
                 code = proc.poll()
@@ -200,8 +235,11 @@ def _supervise_worker_json_ipc(
         raise WorkerFailedError("Isolated worker output payload exceeded maximum allowed size.")
 
     try:
-        parsed = json.loads(res_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        parsed = json.loads(
+            res_path.read_text(encoding="utf-8"),
+            object_pairs_hook=_strict_json_object,
+        )
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
         raise WorkerFailedError("Isolated worker returned malformed or unreadable output.") from exc
 
     if not isinstance(parsed, dict) or not isinstance(parsed.get("ok"), bool):
@@ -226,6 +264,19 @@ def _supervise_worker_json_ipc(
             raise DataIntegrityError(pub_msg, context=ctx)
         if err_code == "PAYLOAD_TOO_LARGE":
             raise PayloadTooLargeError(pub_msg, context=ctx)
+        if err_code == "PROFILING_RESOURCE_LIMIT_EXCEEDED":
+            raise ProfilingResourceLimitError(
+                pub_msg,
+                context={**ctx, "diagnostic_code": "RESOURCE_LIMIT_EXCEEDED"},
+            )
+        if err_code == "PROFILING_CANCELLED":
+            raise ProfilingCancelledError(pub_msg, context=ctx)
+        if err_code == "PROFILING_INVALID_RESULT":
+            raise ProfilingInvalidResultError(pub_msg, context=ctx)
+        if err_code == "PROFILING_TIMEOUT":
+            raise ProfilingTimeoutError(pub_msg, context=ctx)
+        if err_code == "PROFILING_WORKER_FAILED":
+            raise ProfilingWorkerFailedError(pub_msg, context=ctx)
         raise WorkerFailedError(pub_msg, context=ctx)
 
     if code != 0:
@@ -302,6 +353,88 @@ def run_isolated_connector_worker(
         diagnostics=diagnostics,
         parquet_bytes=parquet_bytes,
         sampled_peak_rss_bytes=rss_val,
+        duration_ms=duration_ms,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ProfilingWorkerOutput:
+    """Validated aggregate profile returned by an isolated profiling subprocess."""
+
+    profile: dict[str, Any]
+    sampled_peak_rss_bytes: int | None
+    duration_ms: float
+
+
+def run_isolated_profiling_worker(
+    *,
+    parquet_path: Path,
+    staging_dir: Path,
+    expected_schema: dict[str, Any],
+    expected_row_count: int,
+    semantic_configuration: dict[str, Any],
+    profiling_policy: dict[str, Any],
+    cancel_event: threading.Event | None = None,
+    worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
+    fault_hook: Any | None = None,
+    active_pids: list[int] | None = None,
+) -> ProfilingWorkerOutput:
+    """Spawn an isolated bounded aggregate profiling subprocess."""
+    request_payload = {
+        "operation": "profiling",
+        "protocol_version": "lh_profile_worker_v1",
+        "parquet_path": str(parquet_path),
+        "staging_dir": str(staging_dir),
+        "expected_schema": expected_schema,
+        "expected_row_count": expected_row_count,
+        "semantic_configuration": semantic_configuration,
+        "profiling_policy": profiling_policy,
+    }
+    encoded_request = json.dumps(
+        request_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    max_request = int(profiling_policy["max_worker_request_bytes"])
+    if len(encoded_request) > max_request:
+        raise PayloadTooLargeError(
+            "Profiling worker request exceeded configured byte limit.",
+            context={"max_worker_request_bytes": max_request},
+        )
+
+    try:
+        parsed, duration_ms = _supervise_worker_json_ipc(
+            request_payload=request_payload,
+            staging_dir=staging_dir,
+            deadline_seconds=float(profiling_policy["worker_deadline_seconds"]),
+            kill_grace_seconds=float(profiling_policy["worker_kill_grace_seconds"]),
+            polars_max_threads=int(profiling_policy["polars_max_threads"]),
+            max_worker_output_bytes=int(profiling_policy["max_worker_response_bytes"]),
+            cancel_event=cancel_event,
+            worker_module=worker_module,
+            fault_hook=fault_hook,
+            active_pids=active_pids,
+        )
+    except WorkerTimeoutError as exc:
+        raise ProfilingTimeoutError(
+            "Profiling worker exceeded configured execution deadline."
+        ) from exc
+    except WorkerFailedError as exc:
+        raise ProfilingWorkerFailedError(
+            "Profiling worker failed or returned invalid output."
+        ) from exc
+    if parsed.get("protocol_version") != "lh_profile_worker_v1":
+        raise DataIntegrityError("Profiling worker result protocol version is unsupported.")
+    profile = parsed.get("profile")
+    if not isinstance(profile, dict):
+        raise DataIntegrityError("Profiling worker returned an invalid profile result.")
+    rss_raw = parsed.get("sampled_peak_rss_bytes")
+    rss_value = int(rss_raw) if isinstance(rss_raw, int) and not isinstance(rss_raw, bool) else None
+    return ProfilingWorkerOutput(
+        profile=profile,
+        sampled_peak_rss_bytes=rss_value,
         duration_ms=duration_ms,
     )
 
@@ -401,7 +534,11 @@ def run_isolated_preview_worker(
     )
 
 
-def _attach_win32_kill_on_close_job(pid: int) -> int | None:
+def _attach_win32_kill_on_close_job(
+    pid: int,
+    *,
+    process_memory_limit_bytes: int | None = None,
+) -> int | None:
     """Bind child PID on Windows to an anonymous KILL_ON_CLOSE Job Object if permitted."""
     if sys.platform != "win32" or pid <= 0:
         return None
@@ -465,6 +602,9 @@ def _attach_win32_kill_on_close_job(pid: int) -> int | None:
     try:
         info = _JOB_EXTENDED_LIMIT_INFO()
         info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_CLOSE
+        if process_memory_limit_bytes is not None:
+            info.BasicLimitInformation.LimitFlags |= 0x10  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            info.ProcessMemoryLimit = process_memory_limit_bytes
         if not kernel32.SetInformationJobObject(
             job_handle, 9, ctypes.byref(info), ctypes.sizeof(info)
         ):

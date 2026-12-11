@@ -34,6 +34,7 @@ from lighthouse_engine.infrastructure.database.models import (
     DeletionOperationArtifactORM,
     DeletionOperationORM,
     IngestionRecordORM,
+    ProfilingRecordORM,
     SourceSnapshotORM,
 )
 
@@ -431,6 +432,7 @@ def commit_dataset_metadata_deletion_tx(
     ingestion_ids: Sequence[str],
     snapshot_ids: Sequence[str],
     artifact_ids: Sequence[str],
+    profile_ids: Sequence[str] = (),
     now_utc: dt.datetime,
     before_commit_hook: Callable[[str], None] | None = None,
 ) -> DeletionOperationRecord:
@@ -492,16 +494,41 @@ def commit_dataset_metadata_deletion_tx(
             )
             or 0
         )
+        actual_profile_count = int(
+            session.scalar(
+                select(func.count(ProfilingRecordORM.id)).where(
+                    ProfilingRecordORM.dataset_id == ds_str
+                )
+            )
+            or 0
+        )
 
         if (
             actual_mat_count != len(materialization_ids)
             or actual_ing_count != len(ingestion_ids)
             or actual_snap_count != len(snapshot_ids)
             or actual_art_count != len(artifact_ids)
+            or actual_profile_count != len(profile_ids)
         ):
             raise StateConflictError("Database dependency counts changed prior to deletion commit.")
 
-        # 1. connector_materializations (succeeded + failed)
+        # 1. profiling records
+        del_profile = 0
+        for chunk in _chunked(profile_ids):
+            res = cast(
+                CursorResult[Any],
+                session.execute(
+                    delete(ProfilingRecordORM).where(
+                        ProfilingRecordORM.dataset_id == ds_str,
+                        ProfilingRecordORM.id.in_(chunk),
+                    )
+                ),
+            )
+            del_profile += int(res.rowcount or 0)
+        if del_profile != len(profile_ids):
+            raise StateConflictError("Profiling record deletion affected unexpected row count.")
+
+        # 2. connector_materializations (succeeded + failed)
         del_mat = 0
         for chunk in _chunked(materialization_ids):
             res = cast(
