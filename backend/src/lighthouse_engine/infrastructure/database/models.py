@@ -101,6 +101,7 @@ class SourceSnapshotORM(Base):
             name="ck_snapshots_source_format_valid",
         ),
         Index("ix_source_snapshots_dataset_created", "dataset_id", "created_at_utc"),
+        Index("uq_snapshots_id_dataset", "id", "dataset_id", unique=True),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -208,6 +209,14 @@ class ConnectorMaterializationORM(Base):
             "source_snapshot_id",
             "created_at_utc",
         ),
+        Index(
+            "uq_materializations_ownership",
+            "id",
+            "dataset_id",
+            "source_snapshot_id",
+            "derived_artifact_id",
+            unique=True,
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -240,6 +249,29 @@ class ProfilingRecordORM(Base):
 
     __tablename__ = "profiling_records"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["canonical_artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_profiling_artifact_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["source_snapshot_id", "dataset_id"],
+            ["source_snapshots.id", "source_snapshots.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_profiling_snapshot_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["materialization_id", "dataset_id", "source_snapshot_id", "canonical_artifact_id"],
+            [
+                "connector_materializations.id",
+                "connector_materializations.dataset_id",
+                "connector_materializations.source_snapshot_id",
+                "connector_materializations.derived_artifact_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_profiling_materialization_same_ownership",
+        ),
         UniqueConstraint(
             "profile_identity_fingerprint",
             name="uq_profiling_records_identity",

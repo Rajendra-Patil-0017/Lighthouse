@@ -15,7 +15,7 @@
 
 ## 2. Authoritative SQLite Dependency Graph & Deletion Order
 
-SQLite enforces `PRAGMA foreign_keys = ON` with `ON DELETE RESTRICT` and composite same-dataset foreign keys across all persisted Part 1.3–2.2 tables (base deletion journal head `c4e9a1f2b803`, following `8b3c1e9f4a12`):
+SQLite enforces `PRAGMA foreign_keys = ON` with `ON DELETE RESTRICT` and composite same-dataset/ownership foreign keys across all persisted Part 1.3–3.1.3 tables (migrations `c4e9a1f2b803` -> `d7f1a2b3c4d5` -> `e4a1b2c3d4e5` -> `f1a2b3c4d5e6`):
 
 ```mermaid
 flowchart TD
@@ -32,11 +32,12 @@ flowchart TD
 
 `discover_dataset_deletion_dependencies_tx()` discovers all dependencies bound by `DeletionPlanningPolicy.max_dependency_records` (`10,000` default) and rejects overflow with `409 DELETION_BLOCKED` rather than building an incomplete plan:
 
-1. `connector_materializations` (both `succeeded` and `failed`, omitting large `config_json`/`schema_json`/`provenance_json`/`diagnostics_json` blobs during planning)
-2. `ingestion_records`
-3. `source_snapshots`
-4. `artifacts` across all registered `ArtifactCategory` values (`source_snapshot`, `canonical_dataset`, and reserved categories `processed_output`, `quarantine`, `staging`, `orphan`, `preview`)
-5. `datasets` root row
+1. `profiling_records` (by exact discovered `profile_ids`)
+2. `connector_materializations` (both `succeeded` and `failed`, omitting large `config_json`/`schema_json`/`provenance_json`/`diagnostics_json` blobs during planning)
+3. `ingestion_records`
+4. `source_snapshots`
+5. `artifacts` across all registered `ArtifactCategory` values (`source_snapshot`, `canonical_dataset`, and reserved categories `processed_output`, `quarantine`, `staging`, `orphan`, `preview`)
+6. `datasets` root row
 
 Cross-dataset FK corruption (e.g., another dataset's materialization or snapshot referencing an artifact of the target dataset) or broken metadata references are flagged immediately as `BLOCKER` issues. Same-content artifacts (`sha256_hex` match in another dataset with distinct `dataset_id`, `artifact_id`, and `relative_path`) are counted for visibility (`same_content_other_dataset_artifact_count`) and **never** block deletion or create plan staleness.
 
@@ -122,36 +123,5 @@ POSIX recovery additionally recognizes the interrupt window after `os.link()` su
 `POST /api/v1/datasets/{dataset_id}/deletion-execution` accepts a strict plan fingerprint, confirmation token, and explicit confirmation. Successful completion is `200`; durable pending/recovery states use `202`. `GET /api/v1/deletion-operations/{operation_id}` returns a path-free status/receipt.
 
 Completed receipts retain only operation identity, target binding, state/count/timestamp fields needed for status and replay. Per-artifact inventory and original/staging paths are minimized after completion. Logs exclude tokens, signing secrets, dataset names, filenames, and workspace paths. No secure-erasure guarantee is made.
-  - Because `Part 2.4.1` has no persistent deletion journal yet, tokens are bounded by short TTL and live plan revalidation, not single-use nonce consumption in SQLite (`Part 2.4.2` will consume `jti` atomically when transitioning a deletion journal record to executing).
 
----
-
-## 6. HTTP API Endpoints & Security Boundaries (`/api/v1`)
-
-| Method | Path | Protection | Success | Notes |
-|---|---|---|---|---|
-| `GET` | `/api/v1/datasets/{dataset_id}/deletion-plan` | `verify_metadata_read_request` + `no-store` | `200 OK` | Non-destructive inspection; `execution_available: false`, `deletion_supported: false`. |
-| `POST` | `/api/v1/datasets/{dataset_id}/deletion-authorization` | `verify_mutation_request` (`X-Lighthouse-Request`, `X-Lighthouse-Mutation-Token`, trusted `Origin`/`Sec-Fetch-Site`, duplicate-header guard) + `application/json` + `no-store` | `200 OK` | Revalidates live state under `WorkspaceIngestionLock`; returns `409 STALE_DELETION_PLAN`, `409 DELETION_BLOCKED`, or `409 DELETION_BUSY`. |
-
-Structured logs emit allowlisted stage/status/outcome metadata only (`deletion_planning`, `deletion_authorization`), never recording confirmation tokens, signing secrets, dataset display names, or workspace paths. Both `200` and error responses from deletion endpoints enforce `Cache-Control: no-store, no-cache, must-revalidate, private` and `Pragma: no-cache`. Attempting `DELETE /api/v1/datasets/{dataset_id}` returns `405 Method Not Allowed`.
-
----
-
-## 7. Integration Contract for `Part 2.4.2` (Crash-Safe Deletion Execution Engine)
-
-Part 2.4.2 will add the persistent deletion execution journal and crash-safe execution lifecycle on top of Part 2.4.1's `revalidate_deletion_authorization()` handoff without rewriting dependency discovery or token contracts:
-
-1. **Step 1 — Mutation & Rate/Lock Gate**: Authenticate mutation headers (`verify_mutation_request`) and acquire `WorkspaceIngestionLock` cleanly (`409 DELETION_BUSY` if ingestion, materialization, preview, or planning holds the workspace).
-2. **Step 2 — Pre-Execution Revalidation**: Inside the lock, call `revalidate_deletion_authorization()` to recompute the authoritative dependency bundle + Level 1 safety checks and verify the submitted confirmation token (`dataset_id`, live `plan_fingerprint`, `purpose`, signature, TTL, non-blocked eligibility).
-3. **Step 3 — Active Worker Guard**: Verify no `.worker.lock` / active worker process owns an open handle inside `staging/` for this dataset or workspace before touching any files.
-4. **Step 4 — SQLite Deletion Journal Reservation (`BEGIN IMMEDIATE`)**: Persist a `deletion_operations` journal row (`status='PREPARING'`, `consumed_token_jti`, exact `plan_fingerprint`, frozen ordered artifact path list, dependency snapshot) with unique constraint preventing token replay (`jti` single-use consumption).
-5. **Step 5 — Reversible Staging/Quarantine Move**: Move each existing verified owned file atomically (`os.replace` within workspace) into a dedicated `staging/del_<op_id>/` recovery directory (`manifest.json` written & `fsync`ed), avoiding irreversible `unlink()` prior to DB commit so mid-step failures can roll back cleanly on startup recovery.
-6. **Step 6 — Authoritative SQLite Metadata Deletion (`BEGIN IMMEDIATE`)**: Delete rows in exact foreign-key topological order inside one transaction (`connector_materializations` -> `ingestion_records` -> `source_snapshots` -> `artifacts` -> `datasets`), transitioning the journal row to `METADATA_COMMITTED`.
-7. **Step 7 — Committed State Boundary**: Once Step 6 commits, deletion is authoritative; any subsequent crash MUST complete remaining cleanup forward rather than restoring deleted metadata.
-8. **Step 8 — Staged Payload Purge**: Unlink staged artifact files inside `staging/del_<op_id>/` and prune empty `snapshots/<dataset_id>/` and `outputs/<dataset_id>/` directories safely without traversing junctions or parent directories.
-9. **Step 9 — Journal Completion**: Mark the journal record `COMPLETED` (with missing/size-mismatch telemetry preserved safely without raw PII) and remove `staging/del_<op_id>/`.
-10. **Step 10 — Release `WorkspaceIngestionLock`**: Release lock and thread mutex cleanly in `finally`.
-11. **Step 11 — Startup Crash Reconciliation (`reconcile_workspace_ingestion` extension)**:
-    - If a crash occurred during `PREPARING` (before Step 6 committed): verify no metadata deletion occurred, restore moved files back to original paths from `manifest.json`, mark journal `ROLLED_BACK`, and require fresh planning/confirmation.
-    - If a crash occurred during `METADATA_COMMITTED` (after Step 6 committed): verify metadata rows are absent, finish deleting any remaining staged payloads inside `staging/del_<op_id>/`, mark journal `COMPLETED`.
-12. **Step 12 — Safe Public Receipt & Post-Delete Invariance**: Return explicit structured summary (`dataset_id`, deleted entity counts, handled missing files count, `status="deleted"`) with `no-store` headers; verify unrelated datasets' SQLite rows and file SHA-256 digests remain untouched.
+*(See [API_FOUNDATION.md](API_FOUNDATION.md) for active security headers, `no-store` caching, and structured `405`/`409` responses across planning, authorization, execution, and operation status endpoints.)*

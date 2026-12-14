@@ -20,6 +20,7 @@ from lighthouse_engine.domain.profiling import (
     EXTENDED_PROFILING_PROFILE_VERSION,
     SEMANTIC_PROFILING_ALGORITHM_VERSION,
     SemanticProfilingConfiguration,
+    validate_extended_profile_payload_contract,
 )
 from lighthouse_engine.errors import (
     DataIntegrityError,
@@ -40,6 +41,7 @@ from lighthouse_engine.infrastructure.database import (
     compute_profile_identity_fingerprint,
     get_active_deletion_for_dataset_tx,
     get_profile_record_tx,
+    has_recovery_blocked_deletion_tx,
     insert_profile_record_tx,
     list_profile_summaries_tx,
     lookup_committed_materialization_by_id_tx,
@@ -77,43 +79,15 @@ def _validate_extended_profile_payload(
     expected_columns: tuple[str, ...],
     configuration_fingerprint: str,
 ) -> None:
-    if payload.get("profile_schema_version") != EXTENDED_PROFILING_PROFILE_VERSION:
-        raise ProfilingInvalidResultError(
-            "Profiling worker returned an unsupported profile version."
+    try:
+        validate_extended_profile_payload_contract(
+            payload,
+            expected_rows=expected_rows,
+            expected_columns=expected_columns,
+            configuration_fingerprint=configuration_fingerprint,
         )
-    if payload.get("algorithm_version") != SEMANTIC_PROFILING_ALGORITHM_VERSION:
-        raise ProfilingInvalidResultError(
-            "Profiling worker returned an unsupported algorithm version."
-        )
-    structural = payload.get("structural_profile")
-    if not isinstance(structural, dict):
-        raise ProfilingInvalidResultError("Profiling worker omitted structural profile data.")
-    coverage = payload.get("coverage")
-    if not isinstance(coverage, dict):
-        raise ProfilingInvalidResultError("Profiling worker omitted coverage data.")
-    if coverage.get("actual_rows_examined") != expected_rows:
-        raise ProfilingInvalidResultError("Profiling worker row coverage disagrees with metadata.")
-    if coverage.get("actual_columns_examined") != len(expected_columns):
-        raise ProfilingInvalidResultError(
-            "Profiling worker column coverage disagrees with metadata."
-        )
-    if coverage.get("full_dataset_coverage") is not True:
-        raise ProfilingInvalidResultError("Profiling worker did not establish full coverage.")
-    if payload.get("semantic_configuration_fingerprint") != configuration_fingerprint:
-        raise ProfilingInvalidResultError(
-            "Profiling worker configuration identity is inconsistent."
-        )
-    columns = payload.get("columns")
-    if not isinstance(columns, list) or len(columns) != len(expected_columns):
-        raise ProfilingInvalidResultError("Profiling worker column coverage is incomplete.")
-    names = tuple(column.get("column_name") for column in columns if isinstance(column, dict))
-    if names != expected_columns:
-        raise ProfilingInvalidResultError("Profiling worker column order is inconsistent.")
-    duplicate = payload.get("dataset_duplicates")
-    if not isinstance(duplicate, dict):
-        raise ProfilingInvalidResultError("Profiling worker omitted duplicate-row accounting.")
-    if duplicate.get("total_rows") != expected_rows:
-        raise ProfilingInvalidResultError("Duplicate-row accounting disagrees with row coverage.")
+    except (DataIntegrityError, KeyError, TypeError, ValueError) as exc:
+        raise ProfilingInvalidResultError(str(exc)) from exc
 
 
 def execute_manual_profile_sync(
@@ -146,6 +120,10 @@ def execute_manual_profile_sync(
         ) from exc
 
     try:
+        if has_recovery_blocked_deletion_tx(session_factory):
+            raise DeletionRecoveryBlockedError(
+                "Workspace has an unresolved deletion recovery operation."
+            )
         mat = lookup_committed_materialization_by_id_tx(session_factory, materialization_id)
         if mat is None:
             raise ResourceNotFoundError(
@@ -305,7 +283,26 @@ def execute_manual_profile_sync(
                     "Materialization identity changed before profile publication."
                 )
 
-            persisted, created = insert_profile_record_tx(session_factory, record=record)
+            try:
+                persisted, created = insert_profile_record_tx(session_factory, record=record)
+            except Exception as exc:
+                committed = lookup_profile_by_identity_tx(
+                    session_factory,
+                    identity_fingerprint=identity,
+                )
+                if (
+                    committed is not None
+                    and committed.profile_result_sha256 == record.profile_result_sha256
+                    and committed.canonical_artifact_id == record.canonical_artifact_id
+                    and committed.configuration_fingerprint == record.configuration_fingerprint
+                ):
+                    validated = validate_persisted_profile_integrity(committed)
+                    return ProfilingExecutionResult(
+                        record=committed,
+                        reused=False,
+                        payload=validated,
+                    )
+                raise exc
             return ProfilingExecutionResult(
                 record=persisted,
                 reused=not created,
@@ -335,6 +332,10 @@ def get_profile_detail_sync(
         raise StateConflictError("Profile is not available for its materialization state.")
     active_del = get_active_deletion_for_dataset_tx(session_factory, record.dataset_id)
     if active_del is not None:
+        if active_del.status == DeletionOperationStatus.RECOVERY_BLOCKED:
+            raise DeletionRecoveryBlockedError(
+                "Dataset has an unresolved deletion recovery operation."
+            )
         raise DeletionInProgressError(
             "Dataset profile is unavailable while deletion is active.",
             context={"status": str(active_del.status)},
@@ -392,6 +393,16 @@ def list_profile_history_sync(
             "Requested materialization was not found.",
             context={"entity_type": "materialization"},
         )
+    active_del = get_active_deletion_for_dataset_tx(session_factory, mat.dataset_id)
+    if active_del is not None:
+        if active_del.status == DeletionOperationStatus.RECOVERY_BLOCKED:
+            raise DeletionRecoveryBlockedError(
+                "Dataset has an unresolved deletion recovery operation."
+            )
+        raise DeletionInProgressError(
+            "Dataset profile history is unavailable while deletion is active.",
+            context={"status": str(active_del.status)},
+        )
     records = list_profile_summaries_tx(
         session_factory,
         materialization_id=materialization_id,
@@ -404,7 +415,8 @@ def list_profile_history_sync(
     next_cursor = None
     if has_more and items:
         last = items[-1]
-        next_cursor = f"{last.created_at_utc.isoformat()}|{str(last.id)}"
+        ts_utc = last.created_at_utc.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        next_cursor = f"{ts_utc}|{str(last.id)}"
     return ProfilingHistoryPage(items=items, next_cursor=next_cursor)
 
 

@@ -603,7 +603,7 @@ def _attach_win32_kill_on_close_job(
         info = _JOB_EXTENDED_LIMIT_INFO()
         info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_CLOSE
         if process_memory_limit_bytes is not None:
-            info.BasicLimitInformation.LimitFlags |= 0x10  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            info.BasicLimitInformation.LimitFlags |= 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
             info.ProcessMemoryLimit = process_memory_limit_bytes
         if not kernel32.SetInformationJobObject(
             job_handle, 9, ctypes.byref(info), ctypes.sizeof(info)

@@ -6,11 +6,10 @@ import datetime as dt
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
 
 from lighthouse_engine.domain.identifiers import (
     ArtifactId,
@@ -28,6 +27,7 @@ from lighthouse_engine.errors import (
 )
 from lighthouse_engine.infrastructure.database.engine import DbSessionFactory, session_scope
 from lighthouse_engine.infrastructure.database.models import (
+    ConnectorMaterializationORM,
     ProfilingRecordORM,
 )
 
@@ -144,6 +144,18 @@ def insert_profile_record_tx(
 ) -> tuple[ProfilingRecord, bool]:
     try:
         with session_scope(session_factory) as session:
+            mat_row = session.get(ConnectorMaterializationORM, str(record.materialization_id))
+            if (
+                mat_row is None
+                or mat_row.status != "succeeded"
+                or mat_row.dataset_id != str(record.dataset_id)
+                or mat_row.source_snapshot_id != str(record.source_snapshot_id)
+                or mat_row.derived_artifact_id != str(record.canonical_artifact_id)
+            ):
+                raise DataIntegrityError(
+                    "Profile record ownership disagrees with committed materialization."
+                )
+
             existing = session.scalar(
                 select(ProfilingRecordORM).where(
                     ProfilingRecordORM.profile_identity_fingerprint
@@ -173,6 +185,8 @@ def insert_profile_record_tx(
             session.add(row)
             session.flush()
             return _to_profile_record(row), True
+    except DataIntegrityError:
+        raise
     except IntegrityError as exc:
         raise StateConflictError(
             "Profile identity or ownership conflicts with persisted metadata.",
@@ -263,33 +277,3 @@ def validate_persisted_profile_integrity(record: ProfilingRecord) -> dict[str, A
             context={"profile_id": str(record.id)},
         )
     return payload
-
-
-def count_profiles_by_dataset_tx(
-    session_factory: DbSessionFactory,
-    *,
-    dataset_id: DatasetId,
-) -> int:
-    with session_factory() as session:
-        return int(
-            session.scalar(
-                select(func.count(ProfilingRecordORM.id)).where(
-                    ProfilingRecordORM.dataset_id == str(dataset_id)
-                )
-            )
-            or 0
-        )
-
-
-def delete_profiles_by_dataset_tx(
-    session: Session,
-    *,
-    dataset_id: DatasetId,
-) -> int:
-    result = cast(
-        CursorResult[Any],
-        session.execute(
-            delete(ProfilingRecordORM).where(ProfilingRecordORM.dataset_id == str(dataset_id))
-        ),
-    )
-    return int(result.rowcount or 0)

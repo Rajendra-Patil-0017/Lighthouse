@@ -353,15 +353,21 @@ def _fixed_observational_strip(value: str) -> str:
     return value[start:end]
 
 
+_ASCII_LOWER_TRANS = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+
+
 def _ascii_lower(value: str) -> str:
-    return "".join(chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in value)
+    return value.translate(_ASCII_LOWER_TRANS)
 
 
-def _is_marker(value: str, markers: tuple[str, ...]) -> bool:
+def _is_marker(value: str, markers_lower: frozenset[str]) -> bool:
     stripped = _fixed_observational_strip(value)
     if not stripped:
         return False
-    return _ascii_lower(stripped) in {_ascii_lower(marker) for marker in markers}
+    return _ascii_lower(stripped) in markers_lower
 
 
 def _calendar_date(year: int, month: int, day: int) -> date | None:
@@ -511,7 +517,7 @@ def profile_canonical_extended(
     except Exception as exc:
         raise DataIntegrityError("Semantic profiling computation failed.") from exc
 
-    markers = config.potential_missing_markers
+    markers_lower = frozenset(_ascii_lower(marker) for marker in config.potential_missing_markers)
     column_profiles: list[ColumnSemanticProfile] = []
     for ordinal, column_name in enumerate(tuple(column.name for column in expected_schema.columns)):
         stored_values = frame.select(pl.nth(ordinal)).to_series().to_list()
@@ -523,7 +529,7 @@ def profile_canonical_extended(
             for value in non_null_strings
             if value != ""
             and _fixed_observational_strip(value) != ""
-            and not _is_marker(value, markers)
+            and not _is_marker(value, markers_lower)
         ]
         semantic_count = len(eligible)
 
@@ -551,39 +557,36 @@ def profile_canonical_extended(
         both_same = 0
         ambiguous = 0
         invalid_slash = 0
+        residual = 0
 
         for value in eligible:
-            category, trimmed = _classify_numeric(value)
-            if category == "integer":
-                integer_count += 1
-                digit_sequence = trimmed.lstrip("+-")
-                width = len(digit_sequence)
-                max_integer_width = (
-                    width if max_integer_width is None else max(max_integer_width, width)
-                )
-                max_coefficient = width if max_coefficient is None else max(max_coefficient, width)
-                if width > 1 and digit_sequence.startswith("0"):
-                    leading_zero_count += 1
-                    if not trimmed.startswith(("+", "-")):
-                        unsigned_leading_zero_count += 1
-                if width > 20:
-                    long_digit_count += 1
-                magnitude = int(digit_sequence)
-                if trimmed.startswith("-"):
-                    in_range = -magnitude >= _INT64_MIN
-                else:
-                    in_range = magnitude <= _INT64_MAX
-                if not in_range:
-                    int64_out += 1
-                if magnitude > _BINARY64_EXACT_UPPER:
-                    binary64_risk += 1
-            elif category == "fixed":
-                fixed_count += 1
-                unsigned = trimmed.lstrip("+-")
+            trimmed = _fixed_observational_strip(value)
+            matched_semantic = False
+            if _SCIENTIFIC_RE.fullmatch(trimmed):
+                scientific_count += 1
+                matched_semantic = True
+                mantissa, exponent_text = re.split(r"[eE]", trimmed, maxsplit=1)
+                unsigned = mantissa.lstrip("+-")
                 if "." in unsigned:
                     integer_part, fractional = unsigned.split(".", 1)
                 else:
                     integer_part, fractional = unsigned, ""
+                coefficient_width = len(integer_part) + len(fractional)
+                max_coefficient = (
+                    coefficient_width
+                    if max_coefficient is None
+                    else max(max_coefficient, coefficient_width)
+                )
+                if _exponent_exceeds_limit(
+                    exponent_text,
+                    config.max_scientific_exponent_analysis,
+                ):
+                    exponent_limit_count += 1
+            elif _FIXED_RE.fullmatch(trimmed):
+                fixed_count += 1
+                matched_semantic = True
+                unsigned = trimmed.lstrip("+-")
+                integer_part, fractional = unsigned.split(".", 1)
                 integer_width = len(integer_part) if integer_part else 0
                 fractional_width = len(fractional)
                 max_integer_width = (
@@ -602,34 +605,39 @@ def profile_canonical_extended(
                     if max_coefficient is None
                     else max(max_coefficient, coefficient_width)
                 )
-            elif category == "scientific":
-                scientific_count += 1
-                mantissa = re.split(r"[eE]", trimmed, maxsplit=1)[0]
-                unsigned = mantissa.lstrip("+-")
-                if "." in unsigned:
-                    integer_part, fractional = unsigned.split(".", 1)
-                else:
-                    integer_part, fractional = unsigned, ""
-                coefficient_width = len(integer_part) + len(fractional)
-                max_coefficient = (
-                    coefficient_width
-                    if max_coefficient is None
-                    else max(max_coefficient, coefficient_width)
+            elif _INTEGER_RE.fullmatch(trimmed):
+                integer_count += 1
+                matched_semantic = True
+                digit_sequence = trimmed.lstrip("+-")
+                width = len(digit_sequence)
+                max_integer_width = (
+                    width if max_integer_width is None else max(max_integer_width, width)
                 )
-                exponent_text = re.split(r"[eE]", trimmed, maxsplit=1)[1]
-                if _exponent_exceeds_limit(
-                    exponent_text,
-                    config.max_scientific_exponent_analysis,
-                ):
-                    exponent_limit_count += 1
+                max_coefficient = width if max_coefficient is None else max(max_coefficient, width)
+                if width > 1 and digit_sequence.startswith("0"):
+                    leading_zero_count += 1
+                    if not trimmed.startswith(("+", "-")):
+                        unsigned_leading_zero_count += 1
+                if width > 20:
+                    long_digit_count += 1
+                magnitude = int(digit_sequence)
+                in_range = (
+                    -magnitude >= _INT64_MIN if trimmed.startswith("-") else magnitude <= _INT64_MAX
+                )
+                if not in_range:
+                    int64_out += 1
+                if magnitude > _BINARY64_EXACT_UPPER:
+                    binary64_risk += 1
 
-            ascii_lower = _ascii_lower(_fixed_observational_strip(value))
+            ascii_lower = trimmed.translate(_ASCII_LOWER_TRANS)
             if ascii_lower == "true":
                 true_count += 1
+                matched_semantic = True
             elif ascii_lower == "false":
                 false_count += 1
+                matched_semantic = True
 
-            iso_match = _ISO_DATE_RE.fullmatch(_fixed_observational_strip(value))
+            iso_match = _ISO_DATE_RE.fullmatch(trimmed)
             if iso_match:
                 iso_shape += 1
                 parsed = _calendar_date(
@@ -639,10 +647,11 @@ def profile_canonical_extended(
                 )
                 if parsed is not None:
                     valid_iso += 1
+                    matched_semantic = True
                 else:
                     invalid_iso += 1
 
-            slash_match = _SLASH_DATE_RE.fullmatch(_fixed_observational_strip(value))
+            slash_match = _SLASH_DATE_RE.fullmatch(trimmed)
             if slash_match:
                 slash_shape += 1
                 first, second, year = (
@@ -654,22 +663,23 @@ def profile_canonical_extended(
                 month_first = _calendar_date(year, first, second)
                 if day_first is not None and month_first is None:
                     day_only += 1
+                    matched_semantic = True
                 elif day_first is None and month_first is not None:
                     month_only += 1
+                    matched_semantic = True
                 elif day_first is not None and month_first is not None:
                     if day_first == month_first:
                         both_same += 1
                     else:
                         ambiguous += 1
+                    matched_semantic = True
                 else:
                     invalid_slash += 1
 
+            if not matched_semantic:
+                residual += 1
+
         supported_numeric = integer_count + fixed_count + scientific_count
-        long_digit_count = sum(
-            len(_fixed_observational_strip(value).lstrip("+-")) > 20
-            for value in eligible
-            if _INTEGER_RE.fullmatch(_fixed_observational_strip(value))
-        )
         numeric = NumericRepresentationProfile(
             semantic_eligible_count=semantic_count,
             integer_candidate_count=integer_count,
@@ -713,41 +723,6 @@ def profile_canonical_extended(
             + ambiguous,
             total_invalid_supported_date_like_count=invalid_iso + invalid_slash,
         )
-
-        residual = 0
-        for value in eligible:
-            category, _ = _classify_numeric(value)
-            ascii_lower = _ascii_lower(_fixed_observational_strip(value))
-            iso_match = _ISO_DATE_RE.fullmatch(_fixed_observational_strip(value))
-            slash_match = _SLASH_DATE_RE.fullmatch(_fixed_observational_strip(value))
-            is_valid_iso = bool(
-                iso_match
-                and _calendar_date(
-                    int(iso_match.group(1)),
-                    int(iso_match.group(2)),
-                    int(iso_match.group(3)),
-                )
-                is not None
-            )
-            is_valid_slash = False
-            if slash_match:
-                first, second, year = (
-                    int(slash_match.group(1)),
-                    int(slash_match.group(2)),
-                    int(slash_match.group(3)),
-                )
-                is_valid_slash = (
-                    _calendar_date(year, second, first) is not None
-                    or _calendar_date(year, first, second) is not None
-                )
-            in_supported_category = (
-                category is not None
-                or ascii_lower in {"true", "false"}
-                or is_valid_iso
-                or is_valid_slash
-            )
-            if not in_supported_category:
-                residual += 1
 
         all_cardinality = _cardinality(all_values)
         semantic_cardinality, frequency = _semantic_cardinality(eligible)

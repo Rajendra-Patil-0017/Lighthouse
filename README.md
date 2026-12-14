@@ -10,7 +10,7 @@ Lighthouse is an open-source, local-first Data Engineering & Reliability Platfor
 
 Lighthouse has completed **Phase 0 — Technical Feasibility** (`Parts 0.1–0.5` accepted in `lighthouse-lab/`), **Phase 1 — Production Foundation** (`Parts 1.1–1.4.4` complete with documented warnings; `Part 1.4.4` technically accepted on Windows Chrome `158.0.8127.108`), **Part 2.1 — Secure File Ingestion** (`2.1`–`2.1.1`), **Part 2.2 — Production CSV & XLSX Connectors**, **Part 2.3 — Dataset Management & Bounded Canonical Previews** (`2.3.1`–`2.3.3`), **Part 2.4 — Dataset Deletion Lifecycle** (Windows scope accepted with documented warnings), and **Parts 3.1.1–3.1.3 — Structural, Semantic/Statistical and Production Profiling** (pending developer review). Final profiling integration, transformations, and pipeline execution (**Phase 3+**) remain in progress or not started (`0/10` user-outreach interviews completed).
 
-> **Note:** Final deletion integration acceptance (`Part 2.4.3`) and profiling, pipeline execution, quarantine, and publication workflows (**Phase 3+**) are **not implemented yet**, and all acceptance tests `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`. The repository currently contains the Phase 0 feasibility laboratory (`lighthouse-lab/`), the Phase 1 + Parts 2.1–2.4.2 backend (`backend/`), the verified Phase 1 frontend application foundation (`frontend/`), and authoritative specifications in `docs/`.
+> **Note:** `Part 2.4.3` deletion acceptance (Windows scope with documented real-POSIX hard-link warning) and `Parts 3.1.1–3.1.3` (structural, semantic/statistical, and supervised production profiling) are implemented and verified, while `Part 3.1.4` and `Phase 3.2+` (quality scoring, recommendations, transformations, pipeline execution, quarantine, and publication workflows) remain **not implemented yet**, and all acceptance tests `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`. The repository currently contains the Phase 0 feasibility laboratory (`lighthouse-lab/`), the Phase 1 + Parts 2.1–2.4.3 + Parts 3.1.1–3.1.3 backend (`backend/`), the verified Phase 1 frontend application foundation (`frontend/`), and authoritative specifications in `docs/`.
 
 ## Planned MVP Scope (v0.1.0)
 
@@ -47,6 +47,8 @@ node scripts\verify_browser.mjs
 node scripts\verify_ingestion_live.mjs
 node scripts\verify_connector_live.mjs
 node scripts\verify_dataset_management_live.mjs
+node scripts\verify_deletion_live.mjs
+node scripts\verify_profiling_live.mjs
 # Local dev UI (loopback 127.0.0.1:5173; proxies /api -> 127.0.0.1:8000):
 pnpm dev
 ```
@@ -60,8 +62,9 @@ uv run --locked pytest -q
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy
-# Portable preview resource benchmark (temp workspaces):
+# Portable preview and profiling resource benchmarks (temp workspaces):
 uv run --locked python scripts/benchmark_previews.py
+uv run --locked python scripts/benchmark_production_profiling.py
 # Local server (loopback only):
 uv run --locked uvicorn lighthouse_engine.api.app:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log
 ```
@@ -109,7 +112,7 @@ uv run --locked ruff format --check .
 - [docs/design/stitch/DESIGN_EXPLORATION.md](docs/design/stitch/DESIGN_EXPLORATION.md) — Part 1.4.2 generated Stitch concept inventory, visual/accessibility audit, and asset links
 - [docs/design/stitch/DESIGN_COMPARISON.md](docs/design/stitch/DESIGN_COMPARISON.md) — Weighted evaluation of Directions A, B, and C
 - [docs/design/DESIGN.md](docs/design/DESIGN.md) — Authoritative *Modern Engineering Studio* design system (`Part 1.4.2.1`, awaiting final developer review)
-- [docs/architecture/DATA_PROFILING.md](docs/architecture/DATA_PROFILING.md) — Part 3.1.1 structural profiling contracts, invariants and resource boundaries
+- [docs/architecture/DATA_PROFILING.md](docs/architecture/DATA_PROFILING.md) — Parts 3.1.1–3.1.3 structural, semantic/statistical, and supervised production profiling contracts and resource boundaries
 - [docs/design/stitch/refined/REFINEMENT_REPORT.md](docs/design/stitch/refined/REFINEMENT_REPORT.md) — Critical visual review, contrast audit, and asset/handoff references (`docs/design/stitch/refined/`)
 - [backend/README.md](backend/README.md) — Production backend package guide
 - [frontend/README.md](frontend/README.md) — Production frontend foundation guide
@@ -124,7 +127,7 @@ Intended license: **MIT**.
 
 ## Current Limitations
 
-- Final deletion integration acceptance (`Part 2.4.3`), transformation, pipeline execution, quarantine, and publication workflows are not implemented yet (`DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`); non-Windows/Firefox/Safari checks and standalone `frontend/dist/` serving remain deferred.
+- Part 3.1.4 and Phase 3.2+ transformation, pipeline execution, quarantine, and publication workflows are not implemented yet (`DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`); real-POSIX interrupted hard-link verification, non-Windows/Firefox/Safari browser checks, and standalone `frontend/dist/` serving remain deferred.
 - Development host currently has ~7.69 GiB total physical RAM with tight available memory, requiring conservative dataset sizes during initial experiments.
 - User demand has not yet been validated (`0/10` potential users contacted); Part 1.4 frontend foundation was authorized early, while detailed Phase 2–6 workflows require completing user outreach.
 - Original `DataForge` Master Project Blueprint v0.2 PDF and Technical Decision Addendum files are not present in the workspace; `docs/` serves as the consolidated working specification.

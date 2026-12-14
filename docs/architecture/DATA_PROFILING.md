@@ -262,7 +262,7 @@ Default production bounds are:
 - Maximum worker response: 1.5 MiB.
 - Windows process memory limit: 512 MiB where the platform mechanism can enforce it.
 
-These are configured workload controls, not universal hard-memory guarantees. A Windows Job Object process-memory limit, if accepted by the operating system, is a committed virtual-memory limit, not an RSS limit.
+These are configured workload controls, not universal hard-memory guarantees. On Windows, the supervised Job Object configures `JOB_OBJECT_LIMIT_KILL_ON_CLOSE` (`0x2000`) and `JOB_OBJECT_LIMIT_PROCESS_MEMORY` (`0x100`, committed virtual-memory limit, not RSS) before releasing `.profiling_job_release`.
 
 ### Verified Input and Worker Execution
 
@@ -272,7 +272,7 @@ The worker uses a startup handshake, effective `POLARS_MAX_THREADS`/`RAYON_NUM_T
 
 ### Persistence and Identity
 
-Persisted rows use the `profiling_records` table. Identity binds:
+Persisted rows use the `profiling_records` table (introduced in Alembic `e4a1b2c3d4e5`, hardened in `f1a2b3c4d5e6` with composite same-dataset and materialization-ownership `ON DELETE RESTRICT` foreign keys alongside repository-level ownership validation). Before persistence, `validate_extended_profile_payload_contract()` reconstructs and verifies all domain structural, semantic, numeric, Boolean, date, cardinality, frequency, length, duplicate, finiteness, and forbidden raw-key invariants. Identity binds:
 
 - Dataset.
 - Source snapshot.
@@ -289,10 +289,10 @@ The unique profile identity is deterministic and independent of timestamps or te
 ### API
 
 - `POST /api/v1/materializations/{materialization_id}/profiles` performs manual execution or exact reuse.
-- `GET /api/v1/materializations/{materialization_id}/profiles` returns bounded profile-history summaries.
+- `GET /api/v1/materializations/{materialization_id}/profiles` returns bounded keyset-paginated profile-history summaries (UTC `Z`-suffixed cursors).
 - `GET /api/v1/profiles/{profile_id}` returns one complete validated aggregate profile.
 
-Mutation requests require the existing mutation-token and local security contracts. Profile reads use existing metadata-read security headers and no-store response behavior.
+Mutation and read requests enforce active/recovery-blocked deletion gates, local mutation-token / metadata-read security contracts, and `Cache-Control: no-store` response headers.
 
 ### Deletion Integration
 
@@ -300,7 +300,9 @@ Profiling records participate in authoritative dataset deletion dependency disco
 
 ### Recovery and Limitations
 
-Startup reconciliation removes only recognized idle `prof_*` staging directories. Unknown or active-worker staging is preserved. Interrupted execution never publishes a profile unless a complete profile transaction committed. A committed profile remains valid if the HTTP response is lost.
+Startup reconciliation removes only recognized idle `prof_*` staging directories. Unknown or active-worker staging holding `.worker.lock` is preserved. Interrupted execution never publishes a profile unless a complete profile transaction committed; ambiguous commit outcomes inspect a fresh session and safely return the exact committed record when checksum/identity match without creating duplicates.
+
+Part `3.1.4` (profiling frontend UI / scheduling / next profiling stage) and Phase `3.2+` remain unimplemented.
 
 ### Privacy and Preservation
 
