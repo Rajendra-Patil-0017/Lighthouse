@@ -251,6 +251,19 @@ def list_profile_summaries_tx(
         ) from exc
 
 
+def _strict_persisted_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("Duplicate JSON object key.")
+        out[key] = value
+    return out
+
+
+def _reject_non_finite_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
 def validate_persisted_profile_integrity(record: ProfilingRecord) -> dict[str, Any]:
     raw = record.profile_json.encode("utf-8")
     if len(raw) != record.profile_byte_size:
@@ -265,8 +278,12 @@ def validate_persisted_profile_integrity(record: ProfilingRecord) -> dict[str, A
             context={"profile_id": str(record.id)},
         )
     try:
-        payload = json.loads(record.profile_json)
-    except json.JSONDecodeError as exc:
+        payload = json.loads(
+            record.profile_json,
+            object_pairs_hook=_strict_persisted_json_pairs,
+            parse_constant=_reject_non_finite_constant,
+        )
+    except (json.JSONDecodeError, ValueError) as exc:
         raise ProfileIntegrityFailedError(
             "Persisted profile JSON is invalid.",
             context={"profile_id": str(record.id)},

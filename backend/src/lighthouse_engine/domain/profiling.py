@@ -14,7 +14,7 @@ from lighthouse_engine.errors import DataIntegrityError, InvalidInputError
 
 PROFILING_CONFIG_VERSION = "structural_profiling_config_v1"
 PROFILING_PROFILE_VERSION = "structural_profile_v1"
-PROFILING_ALGORITHM_VERSION = "polars_full_aggregate_v1"
+PROFILING_ALGORITHM_VERSION = "polars_full_aggregate_v2"
 PROFILING_COVERAGE_FULL = "full"
 DEFAULT_POTENTIAL_MISSING_MARKERS = ("NA", "N/A", "NULL", "NONE", "NAN")
 DEFAULT_WHITESPACE_POLICY = "unicode_white_space_v1"
@@ -389,7 +389,7 @@ class StructuralProfileResult:
 
 SEMANTIC_PROFILING_CONFIG_VERSION = "semantic_profiling_config_v1"
 EXTENDED_PROFILING_PROFILE_VERSION = "extended_profile_v1"
-SEMANTIC_PROFILING_ALGORITHM_VERSION = "polars_full_extended_aggregate_v1"
+SEMANTIC_PROFILING_ALGORITHM_VERSION = "polars_full_extended_aggregate_v2"
 NUMERIC_GRAMMAR_VERSION = "ascii_numeric_grammar_v1"
 BOOLEAN_VOCABULARY_VERSION = "ascii_true_false_v1"
 DATE_FORMAT_VERSION = "iso_and_slash_date_v1"
@@ -1008,9 +1008,202 @@ def _scan_profile_json_safety(value: Any) -> None:
             _scan_profile_json_safety(item)
 
 
-def _req_dict(obj: Any, name: str) -> dict[str, Any]:
+_EXPECTED_POPULATIONS = (
+    "all_canonical_cells",
+    "semantic_eligible",
+    "non_null_strings",
+    "all_canonical_rows",
+)
+_EXPECTED_FREQ_BUCKETS = ("once", "twice", "three_to_five", "six_to_ten", "eleven_or_more")
+_EXPECTED_LENGTH_BUCKETS = ("0", "1", "2-4", "5-8", "9-16", "17-32", "33-64", "65+")
+
+_EXTENDED_TOP_KEYS = frozenset(
+    {
+        "profile_schema_version",
+        "algorithm_version",
+        "structural_profile",
+        "semantic_configuration_fingerprint",
+        "shared_policy_versions",
+        "populations",
+        "coverage",
+        "columns",
+        "dataset_duplicates",
+        "diagnostics",
+        "limitations",
+    }
+)
+_COVERAGE_KEYS = frozenset(
+    {
+        "requested_coverage",
+        "expected_row_count",
+        "actual_rows_examined",
+        "actual_columns_examined",
+        "full_dataset_coverage",
+        "limitations",
+    }
+)
+_STRUCTURAL_TOP_KEYS = frozenset(
+    {
+        "profile_schema_version",
+        "algorithm_version",
+        "configuration_fingerprint",
+        "coverage",
+        "dataset",
+        "columns",
+        "diagnostics",
+        "limitations",
+    }
+)
+_STRUCTURAL_DS_KEYS = frozenset(
+    {
+        "total_rows",
+        "total_columns",
+        "total_cells",
+        "canonical_schema_version",
+        "column_order",
+        "total_null_count",
+        "total_empty_string_count",
+        "total_whitespace_only_count",
+        "total_non_blank_count",
+        "total_potential_missing_marker_count",
+        "non_null_ratio",
+        "structural_completeness_ratio",
+        "potential_missing_marker_ratio",
+    }
+)
+_STRUCTURAL_COL_KEYS = frozenset(
+    {
+        "ordinal",
+        "column_name",
+        "physical_type",
+        "total_rows",
+        "null_count",
+        "empty_string_count",
+        "whitespace_only_count",
+        "non_blank_count",
+        "potential_missing_marker_count",
+        "non_null_ratio",
+        "structural_completeness_ratio",
+        "potential_missing_marker_ratio",
+        "computation_status",
+    }
+)
+_SEMANTIC_COL_KEYS = frozenset(
+    {
+        "ordinal",
+        "column_name",
+        "semantic_eligible_count",
+        "numeric",
+        "boolean",
+        "dates",
+        "residual_unclassified_text_count",
+        "cardinality_all_cells",
+        "cardinality_semantic_eligible",
+        "frequency_distribution",
+        "length_statistics",
+    }
+)
+_NUMERIC_KEYS = frozenset(
+    {
+        "semantic_eligible_count",
+        "integer_candidate_count",
+        "fixed_point_candidate_count",
+        "scientific_candidate_count",
+        "supported_numeric_candidate_count",
+        "leading_zero_integer_candidate_count",
+        "unsigned_leading_zero_candidate_count",
+        "maximum_lexical_integer_digit_width",
+        "long_digit_string_count",
+        "maximum_fractional_digit_count",
+        "maximum_coefficient_digit_count",
+        "signed_int64_out_of_range_count",
+        "integer_above_binary64_exact_integer_range_count",
+        "exponent_out_of_analysis_limit_count",
+        "leading_zero_count",
+        "binary64_risk_count",
+    }
+)
+_BOOLEAN_KEYS = frozenset({"candidate_count", "true_token_count", "false_token_count", "ratio"})
+_DATE_KEYS = frozenset(
+    {
+        "iso_date_shape_count",
+        "valid_iso_date_count",
+        "invalid_iso_date_like_count",
+        "slash_date_shape_count",
+        "day_first_only_count",
+        "month_first_only_count",
+        "both_formats_same_date_count",
+        "ambiguous_date_count",
+        "invalid_slash_date_like_count",
+        "total_supported_date_shape_count",
+        "total_calendar_valid_candidate_count",
+        "total_invalid_supported_date_like_count",
+    }
+)
+_CARDINALITY_KEYS = frozenset(
+    {
+        "scope",
+        "included_value_count",
+        "distinct_value_count",
+        "singleton_value_count",
+        "repeated_group_count",
+        "values_in_repeated_groups",
+        "excess_repeated_values",
+        "distinctness_ratio",
+        "singleton_ratio",
+    }
+)
+_FREQ_BUCKET_KEYS = frozenset({"bucket", "distinct_group_count", "represented_value_count"})
+_LENGTH_BUCKET_KEYS = frozenset({"bucket", "represented_value_count"})
+_LENGTH_STATS_KEYS = frozenset(
+    {
+        "included_non_null_count",
+        "minimum_character_length",
+        "maximum_character_length",
+        "total_character_length",
+        "mean_character_length",
+        "minimum_utf8_byte_length",
+        "maximum_utf8_byte_length",
+        "total_utf8_byte_length",
+        "mean_utf8_byte_length",
+        "character_length_buckets",
+    }
+)
+_DUPLICATE_SUMMARY_KEYS = frozenset(
+    {
+        "total_rows",
+        "distinct_rows",
+        "singleton_rows",
+        "duplicate_groups",
+        "rows_in_duplicate_groups",
+        "excess_duplicate_rows",
+        "distinct_row_ratio",
+        "singleton_row_ratio",
+    }
+)
+_DIAGNOSTIC_KEYS = frozenset({"code", "message"})
+
+
+def _require_exact_keys(
+    mapping: dict[str, Any], allowed: frozenset[str], name: str
+) -> dict[str, Any]:
+    actual = set(mapping.keys())
+    if actual != allowed:
+        raise DataIntegrityError(f"Unexpected or missing keys for {name}.")
+    return mapping
+
+
+def _req_bool(obj: Any, name: str) -> bool:
+    if not isinstance(obj, bool):
+        raise DataIntegrityError(f"Expected boolean for {name}.")
+    return obj
+
+
+def _req_dict(obj: Any, name: str, *, exact_keys: frozenset[str] | None = None) -> dict[str, Any]:
     if not isinstance(obj, dict):
         raise DataIntegrityError(f"Expected object for {name}.")
+    if exact_keys is not None:
+        return _require_exact_keys(obj, exact_keys, name)
     return obj
 
 
@@ -1063,9 +1256,8 @@ def validate_extended_profile_payload_contract(
     expected_columns: tuple[str, ...],
     configuration_fingerprint: str,
 ) -> ExtendedProfileResult:
-    """Reconstruct and verify all structural, semantic, privacy, and shape invariants."""
-    if not isinstance(payload, dict):
-        raise DataIntegrityError("Profile payload must be a JSON object.")
+    """Reconstruct and verify all structural, semantic, privacy, and closed-schema invariants."""
+    _req_dict(payload, "profile", exact_keys=_EXTENDED_TOP_KEYS)
     _scan_profile_json_safety(payload)
 
     if payload.get("profile_schema_version") != EXTENDED_PROFILING_PROFILE_VERSION:
@@ -1074,6 +1266,8 @@ def validate_extended_profile_payload_contract(
         raise DataIntegrityError("Profile payload has an unexpected algorithm version.")
     if payload.get("semantic_configuration_fingerprint") != configuration_fingerprint:
         raise DataIntegrityError("Profile payload configuration fingerprint disagrees.")
+    if _req_str_list(payload.get("populations"), "populations") != _EXPECTED_POPULATIONS:
+        raise DataIntegrityError("Profile payload populations mismatch.")
 
     expected_policies = (
         DEFAULT_WHITESPACE_POLICY,
@@ -1090,8 +1284,12 @@ def validate_extended_profile_payload_contract(
     ):
         raise DataIntegrityError("Profile payload shared_policy_versions mismatch.")
 
-    struct_raw = _req_dict(payload.get("structural_profile"), "structural_profile")
-    struct_cov_raw = _req_dict(struct_raw.get("coverage"), "structural_profile.coverage")
+    struct_raw = _req_dict(
+        payload.get("structural_profile"), "structural_profile", exact_keys=_STRUCTURAL_TOP_KEYS
+    )
+    struct_cov_raw = _req_dict(
+        struct_raw.get("coverage"), "structural_profile.coverage", exact_keys=_COVERAGE_KEYS
+    )
     struct_cov = ProfilingCoverage(
         requested_coverage=ProfilingCoverageMode(
             _req_str(struct_cov_raw.get("requested_coverage"), "requested_coverage")
@@ -1105,34 +1303,36 @@ def validate_extended_profile_payload_contract(
         actual_columns_examined=_req_int(
             struct_cov_raw.get("actual_columns_examined"), "actual_columns_examined"
         ),
-        full_dataset_coverage=bool(struct_cov_raw.get("full_dataset_coverage"))
-        if isinstance(struct_cov_raw.get("full_dataset_coverage"), bool)
-        else False,
+        full_dataset_coverage=_req_bool(
+            struct_cov_raw.get("full_dataset_coverage"), "full_dataset_coverage"
+        ),
         limitations=_req_str_list(struct_cov_raw.get("limitations"), "limitations"),
     )
-    ds_raw = _req_dict(struct_raw.get("dataset"), "structural_profile.dataset")
+    ds_raw = _req_dict(
+        struct_raw.get("dataset"), "structural_profile.dataset", exact_keys=_STRUCTURAL_DS_KEYS
+    )
     structural_ds = DatasetStructuralSummary(
-        total_rows=int(ds_raw["total_rows"])
-        if not isinstance(ds_raw.get("total_rows"), bool)
-        and isinstance(ds_raw.get("total_rows"), int)
-        else -1,
-        total_columns=int(ds_raw["total_columns"])
-        if not isinstance(ds_raw.get("total_columns"), bool)
-        and isinstance(ds_raw.get("total_columns"), int)
-        else -1,
-        total_cells=int(ds_raw["total_cells"])
-        if not isinstance(ds_raw.get("total_cells"), bool)
-        and isinstance(ds_raw.get("total_cells"), int)
-        else -1,
+        total_rows=_req_int(ds_raw.get("total_rows"), "total_rows"),
+        total_columns=_req_int(ds_raw.get("total_columns"), "total_columns"),
+        total_cells=_req_int(ds_raw.get("total_cells"), "total_cells"),
         canonical_schema_version=_req_str(
             ds_raw.get("canonical_schema_version"), "canonical_schema_version"
         ),
         column_order=_req_str_list(ds_raw.get("column_order"), "column_order"),
-        total_null_count=ds_raw["total_null_count"],
-        total_empty_string_count=ds_raw["total_empty_string_count"],
-        total_whitespace_only_count=ds_raw["total_whitespace_only_count"],
-        total_non_blank_count=ds_raw["total_non_blank_count"],
-        total_potential_missing_marker_count=ds_raw["total_potential_missing_marker_count"],
+        total_null_count=_req_int(ds_raw.get("total_null_count"), "total_null_count"),
+        total_empty_string_count=_req_int(
+            ds_raw.get("total_empty_string_count"), "total_empty_string_count"
+        ),
+        total_whitespace_only_count=_req_int(
+            ds_raw.get("total_whitespace_only_count"), "total_whitespace_only_count"
+        ),
+        total_non_blank_count=_req_int(
+            ds_raw.get("total_non_blank_count"), "total_non_blank_count"
+        ),
+        total_potential_missing_marker_count=_req_int(
+            ds_raw.get("total_potential_missing_marker_count"),
+            "total_potential_missing_marker_count",
+        ),
         non_null_ratio=_req_opt_float(ds_raw.get("non_null_ratio"), "non_null_ratio"),
         structural_completeness_ratio=_req_opt_float(
             ds_raw.get("structural_completeness_ratio"), "structural_completeness_ratio"
@@ -1141,35 +1341,39 @@ def validate_extended_profile_payload_contract(
             ds_raw.get("potential_missing_marker_ratio"), "potential_missing_marker_ratio"
         ),
     )
-    struct_cols = tuple(
-        ColumnStructuralProfile(
-            ordinal=col["ordinal"],
-            column_name=_req_str(col.get("column_name"), "column_name"),
-            physical_type="String"
-            if col.get("physical_type") == "String"
-            else _req_str(col.get("physical_type"), "physical_type"),  # type: ignore[arg-type]
-            total_rows=col["total_rows"],
-            null_count=col["null_count"],
-            empty_string_count=col["empty_string_count"],
-            whitespace_only_count=col["whitespace_only_count"],
-            non_blank_count=col["non_blank_count"],
-            potential_missing_marker_count=col["potential_missing_marker_count"],
-            non_null_ratio=_req_opt_float(col.get("non_null_ratio"), "non_null_ratio"),
-            structural_completeness_ratio=_req_opt_float(
-                col.get("structural_completeness_ratio"), "structural_completeness_ratio"
-            ),
-            potential_missing_marker_ratio=_req_opt_float(
-                col.get("potential_missing_marker_ratio"), "potential_missing_marker_ratio"
-            ),
-            computation_status=ProfilingComputationStatus(
-                _req_str(col.get("computation_status"), "computation_status")
-            ),
+    struct_cols: list[ColumnStructuralProfile] = []
+    for item in _req_list(struct_raw.get("columns"), "structural_profile.columns"):
+        col = _req_dict(item, "structural_profile.columns[]", exact_keys=_STRUCTURAL_COL_KEYS)
+        if _req_str(col.get("physical_type"), "physical_type") != "String":
+            raise DataIntegrityError("Structural profiling only supports nullable String columns.")
+        struct_cols.append(
+            ColumnStructuralProfile(
+                ordinal=_req_int(col.get("ordinal"), "ordinal"),
+                column_name=_req_str(col.get("column_name"), "column_name"),
+                physical_type="String",
+                total_rows=_req_int(col.get("total_rows"), "total_rows"),
+                null_count=_req_int(col.get("null_count"), "null_count"),
+                empty_string_count=_req_int(col.get("empty_string_count"), "empty_string_count"),
+                whitespace_only_count=_req_int(
+                    col.get("whitespace_only_count"), "whitespace_only_count"
+                ),
+                non_blank_count=_req_int(col.get("non_blank_count"), "non_blank_count"),
+                potential_missing_marker_count=_req_int(
+                    col.get("potential_missing_marker_count"), "potential_missing_marker_count"
+                ),
+                non_null_ratio=_req_opt_float(col.get("non_null_ratio"), "non_null_ratio"),
+                structural_completeness_ratio=_req_opt_float(
+                    col.get("structural_completeness_ratio"), "structural_completeness_ratio"
+                ),
+                potential_missing_marker_ratio=_req_opt_float(
+                    col.get("potential_missing_marker_ratio"), "potential_missing_marker_ratio"
+                ),
+                computation_status=ProfilingComputationStatus(
+                    _req_str(col.get("computation_status"), "computation_status")
+                ),
+            )
         )
-        for col in (
-            _req_dict(item, "structural_profile.columns[]")
-            for item in _req_list(struct_raw.get("columns"), "structural_profile.columns")
-        )
-    )
+    struct_cols_tuple = tuple(struct_cols)
     structural_result = StructuralProfileResult(
         profile_schema_version=_req_str(
             struct_raw.get("profile_schema_version"), "structural_profile.profile_schema_version"
@@ -1183,20 +1387,20 @@ def validate_extended_profile_payload_contract(
         ),
         coverage=struct_cov,
         dataset=structural_ds,
-        columns=struct_cols,
+        columns=struct_cols_tuple,
         diagnostics=tuple(
             ProfilingDiagnostic(
                 code=_req_str(d.get("code"), "code"), message=_req_str(d.get("message"), "message")
             )
             for d in (
-                _req_dict(item, "diagnostic")
+                _req_dict(item, "diagnostic", exact_keys=_DIAGNOSTIC_KEYS)
                 for item in _req_list(struct_raw.get("diagnostics"), "diagnostics")
             )
         ),
         limitations=_req_str_list(struct_raw.get("limitations"), "structural_profile.limitations"),
     )
 
-    cov_raw = _req_dict(payload.get("coverage"), "coverage")
+    cov_raw = _req_dict(payload.get("coverage"), "coverage", exact_keys=_COVERAGE_KEYS)
     coverage = ProfilingCoverage(
         requested_coverage=ProfilingCoverageMode(
             _req_str(cov_raw.get("requested_coverage"), "requested_coverage")
@@ -1206,9 +1410,9 @@ def validate_extended_profile_payload_contract(
         actual_columns_examined=_req_int(
             cov_raw.get("actual_columns_examined"), "actual_columns_examined"
         ),
-        full_dataset_coverage=bool(cov_raw.get("full_dataset_coverage"))
-        if isinstance(cov_raw.get("full_dataset_coverage"), bool)
-        else False,
+        full_dataset_coverage=_req_bool(
+            cov_raw.get("full_dataset_coverage"), "full_dataset_coverage"
+        ),
         limitations=_req_str_list(cov_raw.get("limitations"), "coverage.limitations"),
     )
     if (
@@ -1225,37 +1429,107 @@ def validate_extended_profile_payload_contract(
 
     sem_cols: list[ColumnSemanticProfile] = []
     for index, raw_item in enumerate(_req_list(payload.get("columns"), "columns")):
-        col = _req_dict(raw_item, "columns[]")
-        num_raw = _req_dict(col.get("numeric"), "numeric")
-        bool_raw = _req_dict(col.get("boolean"), "boolean")
-        date_raw = _req_dict(col.get("dates"), "dates")
-        card_all_raw = _req_dict(col.get("cardinality_all_cells"), "cardinality_all_cells")
-        card_sem_raw = _req_dict(
-            col.get("cardinality_semantic_eligible"), "cardinality_semantic_eligible"
+        col = _req_dict(raw_item, "columns[]", exact_keys=_SEMANTIC_COL_KEYS)
+        num_raw = _req_dict(col.get("numeric"), "numeric", exact_keys=_NUMERIC_KEYS)
+        bool_raw = _req_dict(col.get("boolean"), "boolean", exact_keys=_BOOLEAN_KEYS)
+        date_raw = _req_dict(col.get("dates"), "dates", exact_keys=_DATE_KEYS)
+        card_all_raw = _req_dict(
+            col.get("cardinality_all_cells"), "cardinality_all_cells", exact_keys=_CARDINALITY_KEYS
         )
-        len_raw = _req_dict(col.get("length_statistics"), "length_statistics")
+        card_sem_raw = _req_dict(
+            col.get("cardinality_semantic_eligible"),
+            "cardinality_semantic_eligible",
+            exact_keys=_CARDINALITY_KEYS,
+        )
+        len_raw = _req_dict(
+            col.get("length_statistics"), "length_statistics", exact_keys=_LENGTH_STATS_KEYS
+        )
+
+        freq_dist = tuple(
+            FrequencyBucket(
+                bucket=_req_str(b.get("bucket"), "bucket"),
+                distinct_group_count=_req_int(
+                    b.get("distinct_group_count"), "distinct_group_count"
+                ),
+                represented_value_count=_req_int(
+                    b.get("represented_value_count"), "represented_value_count"
+                ),
+            )
+            for b in (
+                _req_dict(item, "frequency_distribution[]", exact_keys=_FREQ_BUCKET_KEYS)
+                for item in _req_list(col.get("frequency_distribution"), "frequency_distribution")
+            )
+        )
+        if tuple(b.bucket for b in freq_dist) != _EXPECTED_FREQ_BUCKETS:
+            raise DataIntegrityError("Frequency distribution buckets do not match policy order.")
+
+        len_buckets = tuple(
+            FrequencyBucket(
+                bucket=_req_str(b.get("bucket"), "bucket"),
+                distinct_group_count=_req_int(
+                    b.get("represented_value_count"), "represented_value_count"
+                ),
+                represented_value_count=_req_int(
+                    b.get("represented_value_count"), "represented_value_count"
+                ),
+            )
+            for b in (
+                _req_dict(item, "character_length_buckets[]", exact_keys=_LENGTH_BUCKET_KEYS)
+                for item in _req_list(
+                    len_raw.get("character_length_buckets"), "character_length_buckets"
+                )
+            )
+        )
+        if tuple(b.bucket for b in len_buckets) != _EXPECTED_LENGTH_BUCKETS:
+            raise DataIntegrityError("Character-length buckets do not match policy order.")
+
+        if _req_str(card_all_raw.get("scope"), "cardinality_all_cells.scope") != (
+            "all_canonical_cells"
+        ):
+            raise DataIntegrityError("Unsupported cardinality scope.")
+        if _req_str(card_sem_raw.get("scope"), "cardinality_semantic_eligible.scope") != (
+            "semantic_eligible"
+        ):
+            raise DataIntegrityError("Unsupported cardinality scope.")
 
         sem_col = ColumnSemanticProfile(
-            ordinal=col["ordinal"],
+            ordinal=_req_int(col.get("ordinal"), "ordinal"),
             column_name=_req_str(col.get("column_name"), "column_name"),
-            semantic_eligible_count=col["semantic_eligible_count"],
+            semantic_eligible_count=_req_int(
+                col.get("semantic_eligible_count"), "semantic_eligible_count"
+            ),
             numeric=NumericRepresentationProfile(
-                semantic_eligible_count=num_raw["semantic_eligible_count"],
-                integer_candidate_count=num_raw["integer_candidate_count"],
-                fixed_point_candidate_count=num_raw["fixed_point_candidate_count"],
-                scientific_candidate_count=num_raw["scientific_candidate_count"],
-                supported_numeric_candidate_count=num_raw["supported_numeric_candidate_count"],
-                leading_zero_integer_candidate_count=num_raw[
-                    "leading_zero_integer_candidate_count"
-                ],
-                unsigned_leading_zero_candidate_count=num_raw[
-                    "unsigned_leading_zero_candidate_count"
-                ],
+                semantic_eligible_count=_req_int(
+                    num_raw.get("semantic_eligible_count"), "numeric.semantic_eligible_count"
+                ),
+                integer_candidate_count=_req_int(
+                    num_raw.get("integer_candidate_count"), "integer_candidate_count"
+                ),
+                fixed_point_candidate_count=_req_int(
+                    num_raw.get("fixed_point_candidate_count"), "fixed_point_candidate_count"
+                ),
+                scientific_candidate_count=_req_int(
+                    num_raw.get("scientific_candidate_count"), "scientific_candidate_count"
+                ),
+                supported_numeric_candidate_count=_req_int(
+                    num_raw.get("supported_numeric_candidate_count"),
+                    "supported_numeric_candidate_count",
+                ),
+                leading_zero_integer_candidate_count=_req_int(
+                    num_raw.get("leading_zero_integer_candidate_count"),
+                    "leading_zero_integer_candidate_count",
+                ),
+                unsigned_leading_zero_candidate_count=_req_int(
+                    num_raw.get("unsigned_leading_zero_candidate_count"),
+                    "unsigned_leading_zero_candidate_count",
+                ),
                 maximum_lexical_integer_digit_width=_req_opt_int(
                     num_raw.get("maximum_lexical_integer_digit_width"),
                     "maximum_lexical_integer_digit_width",
                 ),
-                long_digit_string_count=num_raw["long_digit_string_count"],
+                long_digit_string_count=_req_int(
+                    num_raw.get("long_digit_string_count"), "long_digit_string_count"
+                ),
                 maximum_fractional_digit_count=_req_opt_int(
                     num_raw.get("maximum_fractional_digit_count"), "maximum_fractional_digit_count"
                 ),
@@ -1263,49 +1537,95 @@ def validate_extended_profile_payload_contract(
                     num_raw.get("maximum_coefficient_digit_count"),
                     "maximum_coefficient_digit_count",
                 ),
-                signed_int64_out_of_range_count=num_raw["signed_int64_out_of_range_count"],
-                integer_above_binary64_exact_integer_range_count=num_raw[
-                    "integer_above_binary64_exact_integer_range_count"
-                ],
-                exponent_out_of_analysis_limit_count=num_raw[
-                    "exponent_out_of_analysis_limit_count"
-                ],
-                leading_zero_count=num_raw["leading_zero_count"],
-                binary64_risk_count=num_raw["binary64_risk_count"],
+                signed_int64_out_of_range_count=_req_int(
+                    num_raw.get("signed_int64_out_of_range_count"),
+                    "signed_int64_out_of_range_count",
+                ),
+                integer_above_binary64_exact_integer_range_count=_req_int(
+                    num_raw.get("integer_above_binary64_exact_integer_range_count"),
+                    "integer_above_binary64_exact_integer_range_count",
+                ),
+                exponent_out_of_analysis_limit_count=_req_int(
+                    num_raw.get("exponent_out_of_analysis_limit_count"),
+                    "exponent_out_of_analysis_limit_count",
+                ),
+                leading_zero_count=_req_int(
+                    num_raw.get("leading_zero_count"), "leading_zero_count"
+                ),
+                binary64_risk_count=_req_int(
+                    num_raw.get("binary64_risk_count"), "binary64_risk_count"
+                ),
             ),
             boolean=BooleanCandidateProfile(
-                candidate_count=bool_raw["candidate_count"],
-                true_token_count=bool_raw["true_token_count"],
-                false_token_count=bool_raw["false_token_count"],
+                candidate_count=_req_int(bool_raw.get("candidate_count"), "candidate_count"),
+                true_token_count=_req_int(bool_raw.get("true_token_count"), "true_token_count"),
+                false_token_count=_req_int(bool_raw.get("false_token_count"), "false_token_count"),
                 ratio=_req_opt_float(bool_raw.get("ratio"), "boolean.ratio"),
             ),
             dates=DateCandidateProfile(
-                iso_date_shape_count=date_raw["iso_date_shape_count"],
-                valid_iso_date_count=date_raw["valid_iso_date_count"],
-                invalid_iso_date_like_count=date_raw["invalid_iso_date_like_count"],
-                slash_date_shape_count=date_raw["slash_date_shape_count"],
-                day_first_only_count=date_raw["day_first_only_count"],
-                month_first_only_count=date_raw["month_first_only_count"],
-                both_formats_same_date_count=date_raw["both_formats_same_date_count"],
-                ambiguous_date_count=date_raw["ambiguous_date_count"],
-                invalid_slash_date_like_count=date_raw["invalid_slash_date_like_count"],
-                total_supported_date_shape_count=date_raw["total_supported_date_shape_count"],
-                total_calendar_valid_candidate_count=date_raw[
-                    "total_calendar_valid_candidate_count"
-                ],
-                total_invalid_supported_date_like_count=date_raw[
-                    "total_invalid_supported_date_like_count"
-                ],
+                iso_date_shape_count=_req_int(
+                    date_raw.get("iso_date_shape_count"), "iso_date_shape_count"
+                ),
+                valid_iso_date_count=_req_int(
+                    date_raw.get("valid_iso_date_count"), "valid_iso_date_count"
+                ),
+                invalid_iso_date_like_count=_req_int(
+                    date_raw.get("invalid_iso_date_like_count"), "invalid_iso_date_like_count"
+                ),
+                slash_date_shape_count=_req_int(
+                    date_raw.get("slash_date_shape_count"), "slash_date_shape_count"
+                ),
+                day_first_only_count=_req_int(
+                    date_raw.get("day_first_only_count"), "day_first_only_count"
+                ),
+                month_first_only_count=_req_int(
+                    date_raw.get("month_first_only_count"), "month_first_only_count"
+                ),
+                both_formats_same_date_count=_req_int(
+                    date_raw.get("both_formats_same_date_count"), "both_formats_same_date_count"
+                ),
+                ambiguous_date_count=_req_int(
+                    date_raw.get("ambiguous_date_count"), "ambiguous_date_count"
+                ),
+                invalid_slash_date_like_count=_req_int(
+                    date_raw.get("invalid_slash_date_like_count"), "invalid_slash_date_like_count"
+                ),
+                total_supported_date_shape_count=_req_int(
+                    date_raw.get("total_supported_date_shape_count"),
+                    "total_supported_date_shape_count",
+                ),
+                total_calendar_valid_candidate_count=_req_int(
+                    date_raw.get("total_calendar_valid_candidate_count"),
+                    "total_calendar_valid_candidate_count",
+                ),
+                total_invalid_supported_date_like_count=_req_int(
+                    date_raw.get("total_invalid_supported_date_like_count"),
+                    "total_invalid_supported_date_like_count",
+                ),
             ),
-            residual_unclassified_text_count=col["residual_unclassified_text_count"],
+            residual_unclassified_text_count=_req_int(
+                col.get("residual_unclassified_text_count"), "residual_unclassified_text_count"
+            ),
             cardinality_all_cells=CardinalityProfile(
-                scope=card_all_raw["scope"],
-                included_value_count=card_all_raw["included_value_count"],
-                distinct_value_count=card_all_raw["distinct_value_count"],
-                singleton_value_count=card_all_raw["singleton_value_count"],
-                repeated_group_count=card_all_raw["repeated_group_count"],
-                values_in_repeated_groups=card_all_raw["values_in_repeated_groups"],
-                excess_repeated_values=card_all_raw["excess_repeated_values"],
+                scope="all_canonical_cells",
+                included_value_count=_req_int(
+                    card_all_raw.get("included_value_count"), "included_value_count"
+                ),
+                distinct_value_count=_req_int(
+                    card_all_raw.get("distinct_value_count"), "distinct_value_count"
+                ),
+                singleton_value_count=_req_int(
+                    card_all_raw.get("singleton_value_count"), "singleton_value_count"
+                ),
+                repeated_group_count=_req_int(
+                    card_all_raw.get("repeated_group_count"), "repeated_group_count"
+                ),
+                values_in_repeated_groups=_req_int(
+                    card_all_raw.get("values_in_repeated_groups"), "values_in_repeated_groups"
+                ),
+                excess_repeated_values=_req_int(
+                    card_all_raw.get("excess_repeated_values"), "excess_repeated_values"
+                ),
                 distinctness_ratio=_req_opt_float(
                     card_all_raw.get("distinctness_ratio"), "distinctness_ratio"
                 ),
@@ -1314,13 +1634,25 @@ def validate_extended_profile_payload_contract(
                 ),
             ),
             cardinality_semantic_eligible=CardinalityProfile(
-                scope=card_sem_raw["scope"],
-                included_value_count=card_sem_raw["included_value_count"],
-                distinct_value_count=card_sem_raw["distinct_value_count"],
-                singleton_value_count=card_sem_raw["singleton_value_count"],
-                repeated_group_count=card_sem_raw["repeated_group_count"],
-                values_in_repeated_groups=card_sem_raw["values_in_repeated_groups"],
-                excess_repeated_values=card_sem_raw["excess_repeated_values"],
+                scope="semantic_eligible",
+                included_value_count=_req_int(
+                    card_sem_raw.get("included_value_count"), "included_value_count"
+                ),
+                distinct_value_count=_req_int(
+                    card_sem_raw.get("distinct_value_count"), "distinct_value_count"
+                ),
+                singleton_value_count=_req_int(
+                    card_sem_raw.get("singleton_value_count"), "singleton_value_count"
+                ),
+                repeated_group_count=_req_int(
+                    card_sem_raw.get("repeated_group_count"), "repeated_group_count"
+                ),
+                values_in_repeated_groups=_req_int(
+                    card_sem_raw.get("values_in_repeated_groups"), "values_in_repeated_groups"
+                ),
+                excess_repeated_values=_req_int(
+                    card_sem_raw.get("excess_repeated_values"), "excess_repeated_values"
+                ),
                 distinctness_ratio=_req_opt_float(
                     card_sem_raw.get("distinctness_ratio"), "distinctness_ratio"
                 ),
@@ -1328,28 +1660,20 @@ def validate_extended_profile_payload_contract(
                     card_sem_raw.get("singleton_ratio"), "singleton_ratio"
                 ),
             ),
-            frequency_distribution=tuple(
-                FrequencyBucket(
-                    bucket=_req_str(b.get("bucket"), "bucket"),
-                    distinct_group_count=b["distinct_group_count"],
-                    represented_value_count=b["represented_value_count"],
-                )
-                for b in (
-                    _req_dict(item, "frequency_distribution[]")
-                    for item in _req_list(
-                        col.get("frequency_distribution"), "frequency_distribution"
-                    )
-                )
-            ),
+            frequency_distribution=freq_dist,
             length_statistics=StringLengthStatistics(
-                included_non_null_count=len_raw["included_non_null_count"],
+                included_non_null_count=_req_int(
+                    len_raw.get("included_non_null_count"), "included_non_null_count"
+                ),
                 minimum_character_length=_req_opt_int(
                     len_raw.get("minimum_character_length"), "minimum_character_length"
                 ),
                 maximum_character_length=_req_opt_int(
                     len_raw.get("maximum_character_length"), "maximum_character_length"
                 ),
-                total_character_length=len_raw["total_character_length"],
+                total_character_length=_req_int(
+                    len_raw.get("total_character_length"), "total_character_length"
+                ),
                 mean_character_length=_req_opt_float(
                     len_raw.get("mean_character_length"), "mean_character_length"
                 ),
@@ -1359,28 +1683,18 @@ def validate_extended_profile_payload_contract(
                 maximum_utf8_byte_length=_req_opt_int(
                     len_raw.get("maximum_utf8_byte_length"), "maximum_utf8_byte_length"
                 ),
-                total_utf8_byte_length=len_raw["total_utf8_byte_length"],
+                total_utf8_byte_length=_req_int(
+                    len_raw.get("total_utf8_byte_length"), "total_utf8_byte_length"
+                ),
                 mean_utf8_byte_length=_req_opt_float(
                     len_raw.get("mean_utf8_byte_length"), "mean_utf8_byte_length"
                 ),
-                character_length_buckets=tuple(
-                    FrequencyBucket(
-                        bucket=_req_str(b.get("bucket"), "bucket"),
-                        distinct_group_count=b["represented_value_count"],
-                        represented_value_count=b["represented_value_count"],
-                    )
-                    for b in (
-                        _req_dict(item, "character_length_buckets[]")
-                        for item in _req_list(
-                            len_raw.get("character_length_buckets"), "character_length_buckets"
-                        )
-                    )
-                ),
+                character_length_buckets=len_buckets,
             ),
         )
-        if sem_col.ordinal != index or index >= len(struct_cols):
+        if sem_col.ordinal != index or index >= len(struct_cols_tuple):
             raise DataIntegrityError("Semantic column ordinal mismatch.")
-        s_col = struct_cols[index]
+        s_col = struct_cols_tuple[index]
         if sem_col.ordinal != s_col.ordinal or sem_col.column_name != s_col.column_name:
             raise DataIntegrityError("Semantic column disagrees with structural column.")
         if sem_col.semantic_eligible_count != (
@@ -1395,14 +1709,20 @@ def validate_extended_profile_payload_contract(
             raise DataIntegrityError("Length population disagrees with non-null structural count.")
         sem_cols.append(sem_col)
 
-    dup_raw = _req_dict(payload.get("dataset_duplicates"), "dataset_duplicates")
+    dup_raw = _req_dict(
+        payload.get("dataset_duplicates"), "dataset_duplicates", exact_keys=_DUPLICATE_SUMMARY_KEYS
+    )
     dup_summary = DatasetDuplicateSummary(
-        total_rows=dup_raw["total_rows"],
-        distinct_rows=dup_raw["distinct_rows"],
-        singleton_rows=dup_raw["singleton_rows"],
-        duplicate_groups=dup_raw["duplicate_groups"],
-        rows_in_duplicate_groups=dup_raw["rows_in_duplicate_groups"],
-        excess_duplicate_rows=dup_raw["excess_duplicate_rows"],
+        total_rows=_req_int(dup_raw.get("total_rows"), "total_rows"),
+        distinct_rows=_req_int(dup_raw.get("distinct_rows"), "distinct_rows"),
+        singleton_rows=_req_int(dup_raw.get("singleton_rows"), "singleton_rows"),
+        duplicate_groups=_req_int(dup_raw.get("duplicate_groups"), "duplicate_groups"),
+        rows_in_duplicate_groups=_req_int(
+            dup_raw.get("rows_in_duplicate_groups"), "rows_in_duplicate_groups"
+        ),
+        excess_duplicate_rows=_req_int(
+            dup_raw.get("excess_duplicate_rows"), "excess_duplicate_rows"
+        ),
         distinct_row_ratio=_req_opt_float(dup_raw.get("distinct_row_ratio"), "distinct_row_ratio"),
         singleton_row_ratio=_req_opt_float(
             dup_raw.get("singleton_row_ratio"), "singleton_row_ratio"
@@ -1412,10 +1732,14 @@ def validate_extended_profile_payload_contract(
         raise DataIntegrityError("Duplicate summary row count disagrees with materialization.")
 
     return ExtendedProfileResult(
-        profile_schema_version=payload["profile_schema_version"],
-        algorithm_version=payload["algorithm_version"],
+        profile_schema_version=_req_str(
+            payload.get("profile_schema_version"), "profile_schema_version"
+        ),
+        algorithm_version=_req_str(payload.get("algorithm_version"), "algorithm_version"),
         structural_profile=structural_result,
-        semantic_configuration_fingerprint=payload["semantic_configuration_fingerprint"],
+        semantic_configuration_fingerprint=_req_str(
+            payload.get("semantic_configuration_fingerprint"), "semantic_configuration_fingerprint"
+        ),
         shared_policy_versions=_req_str_list(
             payload.get("shared_policy_versions"), "shared_policy_versions"
         ),
@@ -1428,7 +1752,7 @@ def validate_extended_profile_payload_contract(
                 code=_req_str(d.get("code"), "code"), message=_req_str(d.get("message"), "message")
             )
             for d in (
-                _req_dict(item, "diagnostic")
+                _req_dict(item, "diagnostic", exact_keys=_DIAGNOSTIC_KEYS)
                 for item in _req_list(payload.get("diagnostics"), "diagnostics")
             )
         ),

@@ -342,3 +342,9 @@
 - **Supervised Worker (`Implemented`)**: Profiling runs in an isolated subprocess with Polars thread configuration, deadline and bounded IPC.
 - **Persistent Aggregate Reuse (`Implemented`)**: Complete profiles are stored in `profiling_records` and exact deterministic identities are reused.
 - **Deletion Integration (`Implemented`)**: Profile dependencies and deletion transaction removal are included in the authoritative dataset lifecycle.
+
+### Profiling Final Integration & Acceptance (`Part 3.1.4`)
+
+- **Closed-Schema & Non-Finite Rejection (`Implemented`)**: `validate_extended_profile_payload_contract()` enforces exact allowlisted keys across all 15 nested schemas, exact population/bucket orders, non-finite JSON rejection across worker IPC and repository loads, and preserves incompatible historical DB rows untouched while returning `422 PROFILE_INTEGRITY_FAILED` on inspection.
+- **Cross-Analyzer Parity & Resource Mapping (`Implemented`)**: Structural missing-marker matching is restricted to ASCII strings matching semantic profiling (`^[\x00-\x7F]+$`), and `max_columns` / serialized size limits consistently map to `413 PROFILING_RESOURCE_LIMIT_EXCEEDED`.
+- **Unchanged Scope & Gate Boundaries**: Phase `3.2+` (data quality scoring, transformations, recommendations, quarantine, pipeline execution), frontend feature UI (`Part 6.1`, `0/10` user outreach gate), real-POSIX interruption/memory enforcement verification, and `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`.

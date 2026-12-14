@@ -93,6 +93,10 @@ def _strict_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
 def _serialize_policies(
     ingestion_policy: IngestionPolicy,
     connector_policy: ConnectorResourcePolicy,
@@ -238,6 +242,7 @@ def _supervise_worker_json_ipc(
         parsed = json.loads(
             res_path.read_text(encoding="utf-8"),
             object_pairs_hook=_strict_json_object,
+            parse_constant=_reject_non_finite_json,
         )
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
         raise WorkerFailedError("Isolated worker returned malformed or unreadable output.") from exc

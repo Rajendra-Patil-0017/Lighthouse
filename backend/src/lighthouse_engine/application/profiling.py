@@ -26,9 +26,11 @@ from lighthouse_engine.errors import (
     DataIntegrityError,
     DeletionInProgressError,
     DeletionRecoveryBlockedError,
+    ProfileIntegrityFailedError,
     ProfilingBusyError,
     ProfilingCancelledError,
     ProfilingInvalidResultError,
+    ProfilingResourceLimitError,
     ResourceNotFoundError,
     ServiceUnavailableError,
     StateConflictError,
@@ -155,6 +157,11 @@ def execute_manual_profile_sync(
             if callable(fault_hook):
                 fault_hook("after_verify_before_worker")
 
+            if staged.materialization.column_count > config.profiling_policy.max_columns:
+                raise ProfilingResourceLimitError(
+                    "Canonical profiling input exceeds the configured column limit.",
+                    context={"diagnostic_code": "RESOURCE_LIMIT_EXCEEDED"},
+                )
             _ = parse_registered_schema_metadata(
                 staged.materialization,
                 max_columns=config.profiling_policy.max_columns,
@@ -241,12 +248,14 @@ def execute_manual_profile_sync(
             )
             payload_bytes = canonical_profile_payload_bytes(payload)
             if len(payload_bytes) > policy.max_profile_json_bytes:
-                raise DataIntegrityError(
-                    "Validated profile serialization exceeds the configured result limit."
+                raise ProfilingResourceLimitError(
+                    "Validated profile serialization exceeds the configured result limit.",
+                    context={"diagnostic_code": "RESOURCE_LIMIT_EXCEEDED"},
                 )
             if len(payload_bytes) > policy.max_worker_response_bytes:
-                raise DataIntegrityError(
-                    "Validated profile serialization exceeds the worker response limit."
+                raise ProfilingResourceLimitError(
+                    "Validated profile serialization exceeds the worker response limit.",
+                    context={"diagnostic_code": "RESOURCE_LIMIT_EXCEEDED"},
                 )
 
             profile_json = payload_bytes.decode("utf-8")
@@ -340,6 +349,23 @@ def get_profile_detail_sync(
             "Dataset profile is unavailable while deletion is active.",
             context={"status": str(active_del.status)},
         )
+    parsed_schema = parse_registered_schema_metadata(
+        mat,
+        max_columns=config.profiling_policy.max_columns,
+    )
+    column_names = tuple(column.name for column in parsed_schema.columns)
+    try:
+        validate_extended_profile_payload_contract(
+            payload,
+            expected_rows=mat.row_count,
+            expected_columns=column_names,
+            configuration_fingerprint=record.configuration_fingerprint,
+        )
+    except (DataIntegrityError, KeyError, TypeError, ValueError) as exc:
+        raise ProfileIntegrityFailedError(
+            "Persisted profile failed closed schema contract verification.",
+            context={"profile_id": str(record.id)},
+        ) from exc
     return record, payload
 
 

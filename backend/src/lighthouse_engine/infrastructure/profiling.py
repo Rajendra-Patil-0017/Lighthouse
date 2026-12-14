@@ -182,6 +182,9 @@ def profile_canonical_structural(
                     physical.is_not_null()
                     & physical.str.len_chars().gt(0)
                     & physical.str.strip_chars(FIXED_WHITESPACE_CHARACTERS).str.len_chars().gt(0)
+                    & physical.str.strip_chars(FIXED_WHITESPACE_CHARACTERS).str.contains(
+                        r"^[\x00-\x7F]+$"
+                    )
                     & physical.str.strip_chars(FIXED_WHITESPACE_CHARACTERS)
                     .str.to_lowercase()
                     .is_in(markers)

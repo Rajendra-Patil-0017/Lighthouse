@@ -26,7 +26,7 @@ This boundary does not authenticate artifact ownership or verify complete artifa
 
 Configuration schema: `structural_profiling_config_v1`
 
-Algorithm: `polars_full_aggregate_v1`
+Algorithm: `polars_full_aggregate_v2` (bumped from `polars_full_aggregate_v1` in Part 3.1.4 when structural missing-marker matching was restricted to ASCII)
 
 Profile schema: `structural_profile_v1`
 
@@ -241,7 +241,7 @@ String lengths use original non-null stored strings. Character length is Unicode
 
 ### Result and Computation Contracts
 
-Extended profiles use `extended_profile_v1`, `polars_full_extended_aggregate_v1`, and `semantic_profiling_config_v1`. Configuration fingerprints include every semantic policy and marker vocabulary. The result reuses structural coverage and structural invariants.
+Extended profiles use `extended_profile_v1`, `polars_full_extended_aggregate_v2` (bumped from `polars_full_extended_aggregate_v1` in Part 3.1.4 alongside `polars_full_aggregate_v2`), and `semantic_profiling_config_v1`. Configuration fingerprints include every semantic policy and marker vocabulary. The result reuses structural coverage and structural invariants.
 
 The implementation sequentially analyzes semantic candidates and original string lengths per column, exact-cardinality and frequency aggregates per column, and native full-row grouping for duplicate rows. It does not provide a hard memory isolation guarantee. Existing canonical workload limits remain the operational failure boundary, and oversized serialization fails explicitly.
 
@@ -302,8 +302,46 @@ Profiling records participate in authoritative dataset deletion dependency disco
 
 Startup reconciliation removes only recognized idle `prof_*` staging directories. Unknown or active-worker staging holding `.worker.lock` is preserved. Interrupted execution never publishes a profile unless a complete profile transaction committed; ambiguous commit outcomes inspect a fresh session and safely return the exact committed record when checksum/identity match without creating duplicates.
 
-Part `3.1.4` (profiling frontend UI / scheduling / next profiling stage) and Phase `3.2+` remain unimplemented.
+Part `3.2+` (data quality scoring, transformations, recommendations, pipeline execution) and frontend profiling UI (`Part 6.1`, gated on user outreach) remain unimplemented.
 
 ### Privacy and Preservation
 
 Only aggregate counts, ratios, length totals and unlabelled distributions are serialized. Raw values, examples, numeric extrema, text extrema, date values, per-value hashes and row positions are not retained. Profiling is read-only and does not modify canonical or source artifacts.
+
+## Part 3.1.4 Final Integration, Verification & Part 3.2 Contract
+
+### Hardened Validation, Parity & Error Semantics
+
+- **Closed-Schema Contract**: `validate_extended_profile_payload_contract()` enforces exact dictionary key allowlists at every nesting level (15 object schemas), exact semantic `populations` tuple order, exact `frequency_buckets` and `character_length_buckets` bucket ordering, rejection of arbitrary extra fields, rejection of non-finite JSON constants (`NaN`, `Infinity`, `-Infinity`) across worker IPC and repository reads, and strict privacy key blocking. Inspecting incompatible or tampered persisted rows raises `PROFILE_INTEGRITY_FAILED` (`422`) without deleting or modifying historical rows.
+- **Unicode Marker Parity & Algorithm Version Bump**: `profile_canonical_structural()` restricts case-insensitive missing-marker matching to ASCII strings (`^[\x00-\x7F]+$`), ensuring identical handling of Unicode lookalikes (`K`, `ſ`, fullwidth forms) between structural and semantic analyzers. Because this changes results for custom ASCII markers containing `'K'` when Kelvin sign `U+212A` is present, `PROFILING_ALGORITHM_VERSION` and `SEMANTIC_PROFILING_ALGORITHM_VERSION` were bumped to `polars_full_aggregate_v2` and `polars_full_extended_aggregate_v2` so new runs recompute with distinct identity fingerprints without reusing, modifying, or deleting historical `v1` DB rows.
+- **Consistent Resource-Limit Mapping**: Pre-worker column-limit violations (`max_columns`) and post-worker serialized size violations (`max_profile_json_bytes`, `max_worker_response_bytes`) consistently return `413 PROFILING_RESOURCE_LIMIT_EXCEEDED` instead of `422`.
+
+### Adaptive Multi-Workload Benchmark Envelope (`Windows Verified`)
+
+Measured sequentially via the supervised isolated profiling worker (`polars_max_threads=2`, `windows_process_memory_limit_bytes=512 MiB` Job virtual commit limit, `worker_deadline_seconds=120.0`, adaptive host ~7.69 GiB RAM):
+
+| Synthetic Workload | Rows | Cols | Cells | Parquet Size | Decoded UTF-8 | Worker Median / Run (ms) | Wall (ms) | Max Sampled RSS (MiB) | Profile JSON (B) |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| `10k_x_3_mixed` (`n=3`) | 10,000 | 3 | 30,000 | 12,096 B | 177,745 B | 1,312.0 (`1,110.0–1,453.0`) | 1,374.1 | 62.56 | 11,633 |
+| `10k_x_24_mixed` (`n=3`) | 10,000 | 24 | 240,000 | 76,881 B | 1,384,444 B | 1,953.0 (`1,937.0–2,203.0`) | 1,968.3 | 76.06 | 78,370 |
+| `50k_x_8_mixed` | 50,000 | 8 | 400,000 | 58,434 B | 2,307,454 B | 2,609.0 | 2,619.1 | 102.36 | 27,638 |
+| `100k_x_8_mixed` | 100,000 | 8 | 800,000 | 58,991 B | 4,614,910 B | 4,031.0 | 4,074.6 | 130.60 | 27,697 |
+| `256cols_x_500rows` (max width) | 500 | 256 | 128,000 | 219,185 B | 738,377 B | 1,937.0 | 1,985.0 | 111.45 | 808,696 |
+| `high_card_50k_x_3` | 50,000 | 3 | 150,000 | 687,689 B | 2,550,000 B | 1,859.0 | 1,889.8 | 95.22 | 11,532 |
+| `repeated_rows_50k_x_4` | 50,000 | 4 | 200,000 | 1,809 B | 900,006 B | 1,625.0 | 1,664.4 | 76.77 | 14,807 |
+| `unicode_heavy_10k_x_4` | 10,000 | 4 | 40,000 | 18,187 B | 408,437 B | 1,500.0 | 1,535.3 | 61.25 | 14,880 |
+| `long_str_comp_10k_x_2` | 10,000 | 2 | 20,000 | 2,070 B | 40,940,000 B | 1,406.0 | 1,430.5 | 98.57 | 8,410 |
+| `near_limit_200k_x_4` | 200,000 | 4 | 800,000 | 58,598 B | 4,614,917 B | 4,860.0 | 4,874.6 | 168.43 | 14,958 |
+
+Operational limits & boundaries:
+
+- Enforced hard input/serialization caps reject oversized workloads deterministically (`413`) before persistence: `128 MiB` Parquet, `250,000` rows, `256` columns, `5,000,000` cells, `128 MiB` decoded UTF-8 text, `256 KiB` worker request, `1.5 MiB` worker response, `1 MiB` persisted profile JSON, and `120 s` worker deadline (`408`).
+- At `256` columns with moderate metadata density, serialized profile payload reached `808,696 B` (~`77.1%` of the `1 MiB` limit); near the `200k`-row boundary, sampled peak RSS reached `168.43 MiB` (~`32.9%` of the `512 MiB` Windows Job limit).
+- Hard OS virtual-memory enforcement (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) is Windows-verified only; Linux/macOS process memory limits and real-POSIX interrupted hard-link verification remain deferred platform items.
+
+### Future Part 3.2 Data Quality Scoring Integration Contract
+
+Part `3.2` remains unimplemented. When implemented, quality scoring consumes only validated persisted aggregate profiles (`profiling_records` / `GET /api/v1/profiles/{profile_id}`):
+
+- **Authoritative Inputs**: Identity and lineage bindings (`profile_id`, `materialization_id`, `canonical_schema_fingerprint`, `configuration_fingerprint`, `algorithm_version`, `result_schema_version`), dataset/column completeness breakdown (`null`, `empty_string`, `whitespace_only`, `non_blank`), ASCII `potential_missing_marker` observations, exact complete-row duplicate counts (`duplicate_summary`), lexical numeric/Boolean/date parsing ratios and representation-risk counts (`leading_zeros_risk_count`, `scientific_notation_risk_count`, `trailing_zero_decimal_count`, `overflow_or_unsupported_exponent_count`), exact distinctness ratios, unlabelled frequency/length bucket distributions, and UTF-8 / code-point length statistics.
+- **Boundary Invariants & Non-Claims**: `Part 3.1` supplies deterministic measurements only; it defines **no** quality-scoring weights, pass/fail thresholds, schema-drift actions, transformation rules, quarantine criteria, or raw cell samples. Future Part `3.2` must bind every computed score to the exact `profile_identity_fingerprint` and never silently mutate source snapshots, canonical Parquet artifacts, or historical profile records.
