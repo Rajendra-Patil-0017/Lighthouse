@@ -29,6 +29,7 @@ from lighthouse_engine.infrastructure.database.models import (
     DatasetORM,
     IngestionRecordORM,
     ProfilingRecordORM,
+    QualityAssessmentRecordORM,
     SourceSnapshotORM,
 )
 from lighthouse_engine.infrastructure.database.repositories import (
@@ -701,6 +702,7 @@ class DatasetDeletionDependencyBundle:
     db_blockers: tuple[DeletionPlanIssue, ...]
     same_content_other_dataset_artifact_count: int
     profile_ids: tuple[str, ...] = ()
+    quality_assessment_ids: tuple[str, ...] = ()
 
 
 def _chunked_values(values: Sequence[str], size: int = 400) -> list[list[str]]:
@@ -1027,6 +1029,7 @@ def discover_dataset_deletion_dependencies_tx(
             + len(profile_ids),
             max_dependency_records,
         )
+        profile_id_set = set(profile_ids)
         for profile_row in session.scalars(
             select(ProfilingRecordORM).where(ProfilingRecordORM.dataset_id == ds_str)
         ).all():
@@ -1044,6 +1047,67 @@ def discover_dataset_deletion_dependencies_tx(
                     )
                 )
 
+        qa_ids: list[str] = [
+            str(row.id)
+            for row in session.scalars(
+                select(QualityAssessmentRecordORM)
+                .where(QualityAssessmentRecordORM.dataset_id == ds_str)
+                .order_by(QualityAssessmentRecordORM.id.asc())
+                .limit(max_dependency_records + 1)
+            ).all()
+        ]
+        _raise_if_dependency_limit_exceeded(
+            len(artifact_map)
+            + len(snapshot_map)
+            + len(ingestion_map)
+            + len(mat_map)
+            + len(profile_ids)
+            + len(qa_ids),
+            max_dependency_records,
+        )
+        for qa_row in session.scalars(
+            select(QualityAssessmentRecordORM).where(
+                QualityAssessmentRecordORM.dataset_id == ds_str
+            )
+        ).all():
+            if (
+                qa_row.source_snapshot_id not in snapshot_map
+                or qa_row.materialization_id not in mat_map
+                or qa_row.canonical_artifact_id not in artifact_map
+                or qa_row.profile_id not in profile_id_set
+            ):
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="BROKEN_QUALITY_ASSESSMENT_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Quality assessment record references missing dataset-owned metadata."
+                        ),
+                        entity_type="quality_assessment_record",
+                    )
+                )
+
+        for chunk in _chunked_values(sorted(profile_id_set)):
+            cross_qa = session.scalar(
+                select(QualityAssessmentRecordORM.id).where(
+                    QualityAssessmentRecordORM.dataset_id != ds_str,
+                    QualityAssessmentRecordORM.profile_id.in_(chunk),
+                )
+            )
+            if cross_qa is not None:
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="CROSS_DATASET_QUALITY_ASSESSMENT_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Another dataset's quality assessment references this dataset's "
+                            "records."
+                        ),
+                        entity_type="quality_assessment_record",
+                    )
+                )
+                break
+
         return DatasetDeletionDependencyBundle(
             dataset=dataset,
             source_snapshots=tuple(sorted(snapshot_map.values(), key=lambda s: str(s.id))),
@@ -1053,4 +1117,5 @@ def discover_dataset_deletion_dependencies_tx(
             db_blockers=tuple(db_blockers),
             same_content_other_dataset_artifact_count=same_content_other_count,
             profile_ids=tuple(sorted(profile_ids)),
+            quality_assessment_ids=tuple(sorted(qa_ids)),
         )

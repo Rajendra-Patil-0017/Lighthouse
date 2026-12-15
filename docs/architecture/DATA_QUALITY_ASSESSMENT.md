@@ -1,6 +1,6 @@
 # Lighthouse Data Quality Assessment Foundation & Scoring Engine (`Parts 3.2.1–3.2.2`)
 
-> **Milestone Status:** `Part 3.2.1` (Domain foundation, metric registry, evidence adapter, configs, identity) and `Part 3.2.2` (Deterministic scoring engine, exact comparisons, canonical serialization, SHA-256 result digest, and three-layer result validation in [`domain/quality_evaluation.py`](../../backend/src/lighthouse_engine/domain/quality_evaluation.py)) are implemented pending developer review. **`Part 3.2.3` (database persistence, migrations, repositories, API endpoints, deletion integration) remains NOT IMPLEMENTED.**
+> **Milestone Status:** `Part 3.2.1` (Domain foundation, metric registry, evidence adapter, configs, identity), `Part 3.2.2` (Deterministic scoring engine, exact comparisons, canonical serialization, SHA-256 result digest, and three-layer result validation), and `3.2.3` (database persistence, migrations, repositories, API endpoints, and deletion integration) are implemented for Windows development scope, pending final developer acceptance.
 
 ## Six Approved Product Decisions
 
@@ -188,6 +188,54 @@ Measured complete canonical `QualityAssessmentResult` footprints (Windows, bound
 | `max_256_obs_only` | 14,360 | 0 | 34.02 | 79.42 | 198.52 | 37.69 | 40.02 | 3,802,101 B |
 | `max_256_128rules` | 14,360 | 128 | 17.27 | 71.89 | 189.11 | 69.81 | 55.05 | 3,859,888 B |
 
-Future `Part 3.2.3` production integration boundary (unimplemented):
+## Production Persistence, APIs & Deletion Integration (`Part 3.2.3`)
 
-- Load committed `profiling_records` row, verify SHA-256 `profile_result_sha256`, ownership, required artifact policy, and active/recovery-blocked deletion state, run `evaluate_quality_assessment` and `validate_quality_assessment_result`, enforce justified size limits (note: `256`-column `14,360`-observation payloads reach `~3.68 MiB`, exceeding profiling's `1 MiB` payload limit, requiring either explicit larger persistence budgets or bounded paginated `/observations` & `/outcomes` retrieval without silent truncation), persist immutable assessment records (`quality_assessment_records` — deferred to `3.2.3`), reuse exact identities safely, expose bounded history & detail endpoints, and remove authorized assessment rows transactionally before parent `profiling_records`.
+Part `3.2.3` integrates the quality assessment foundation and deterministic evaluator into production storage, HTTP transport, workspace locking, and dataset deletion:
+
+- **Configuration & Bounds (`QualityAssessmentPolicy` in `config.py`)**:
+  - `max_concurrent_assessments = 1` (guarded by `WorkspaceIngestionLock`).
+  - `max_expectations = 128`, `max_canonical_config_bytes = 262,144` (256 KiB), `max_request_body_bytes = 524,288` (512 KiB).
+  - `max_result_json_bytes = 8,388,608` (8 MiB — accommodates worst-case `256`-column `14,360`-observation + `128`-rule serialized payloads of `~3.86 MB`).
+  - Bounded pagination defaults/caps: history `25 / 100`, observations `50 / 100`, outcomes `25 / 100`; strict serialized HTTP wire-response cap `max_response_bytes = 1,048,576` (1 MiB) with binary-search complete-item prefix trimming (`response_budget_limited=true`).
+- **Persistence & Composite Ownership (`a7b8c9d0e1f2`)**:
+  - Adds unique ownership index `uq_profiling_records_ownership` on `profiling_records(id, dataset_id, source_snapshot_id, materialization_id, canonical_artifact_id, profile_identity_fingerprint, profile_result_sha256)`.
+  - Creates immutable `quality_assessment_records` (`qual_...`, `AssessmentId`) with `ON DELETE RESTRICT` composite FKs binding dataset/snapshot/materialization/artifact/profile ownership, unique `assessment_identity_fingerprint`, rule-count and outcome-valid SQLite `CHECK` constraints, and summary/history indexes (`ix_quality_assessments_profile_created`, `ix_quality_assessments_dataset_created`, `ix_quality_assessments_mat_created`).
+  - Safe Alembic `downgrade()` checks row count and refuses destructive schema rollback if `quality_assessment_records` is non-empty.
+- **Level 2 Trust Verification & Exact Reuse (`application/quality_assessment.py`)**:
+  - Both new creation (`201 Created`) and exact identity reuse (`200 OK`, `reused=true`) require `validate_persisted_profile_integrity()`, schema-contract verification, active/recovery-blocked deletion checks, AND Level 2 full streaming SHA-256 canonical Parquet verification (`open_verified_canonical_artifact()`), setting `evidence_trust_boundary="full_storage_and_artifact_verified"`.
+  - Unsupported legacy `v1` profiles fail closed (`422 DATA_INTEGRITY`). Exact reuse validates `validate_persisted_assessment_integrity()` across byte size, SHA-256 digest, canonical configuration round trip, domain math/counts, and metadata parity (`422 QUALITY_ASSESSMENT_INTEGRITY_FAILED` on any tampering).
+  - Strict incoming JSON parsing rejects duplicate keys and non-finite constants (`NaN`/`Infinity`) alongside oversized payloads (`413`).
+- **Bounded Endpoints (`/api/v1`)**:
+  - `POST /api/v1/profiles/{profile_id}/assessments` (`201` / `200`, mutation-token + trusted-origin protected, returns bounded summary without multi-MB JSON).
+  - `GET /api/v1/profiles/{profile_id}/assessments` (`limit`, `cursor`, lightweight projection omitting `assessment_json`/`configuration_json`).
+  - `GET /api/v1/quality-assessments/{assessment_id}` (verified summary & `QualityOutcomeConditions`).
+  - `GET /api/v1/quality-assessments/{assessment_id}/observations` (`limit`, `offset`, exact filters `scope`, `column_name`, `availability`, `metric_id`, 1 MiB budget trimming).
+  - `GET /api/v1/quality-assessments/{assessment_id}/outcomes` (`limit`, `offset`, exact filters `status`, `severity`, `metric_id`, human-readable `explanation`, 1 MiB budget trimming).
+- **Deletion & Recovery Integration**:
+  - Authoritative deletion planning (`GET /deletion-plan`) discovers exact `quality_assessment_ids`, exposes `quality_assessment_record_count` in impact summaries, and binds them in `plan_fingerprint` (`STALE_DELETION_PLAN` on newly added assessments).
+  - Transactional metadata deletion (`commit_dataset_metadata_deletion_tx`) verifies exact assessment row count and removes `quality_assessment_records` before `profiling_records`.
+  - Ambiguous commit handling verifies persisted identity/checksum on conflict errors, and cancellation waits for worker thread completion before releasing `WorkspaceIngestionLock`.
+
+## Future Part 3.3+ Boundary (Unimplemented)
+
+Part `3.3` (deterministic transformations), Part `3.4` (recommendations), Phase `4` (reusable pipelines), Phase `5` (quality contracts, quarantine, schema drift recovery, crash-safe publication), frontend workspace UI (`Phase 6`, `0/10` outreach), and `DF-T001`–`DF-T015` remain **not implemented**.
+
+## Part 3.2.3 Final Production Closure
+
+**Production status:** implemented and under Windows development-scope developer acceptance.
+
+The production service uses the shared workspace lock for the full verification/evaluation/persistence boundary and rejects exact-reuse or retrieval records whose assessment identity, digest, configuration, counters, ownership, and semantic rule outcomes do not agree with persisted evidence.
+
+Historical retrieval reconstructs evidence from the persisted profile, validates the profile payload, and does not claim a fresh Level 2 canonical-artifact disk check. It does, however, require the persisted profile and materialization ownership fields to remain consistent with the assessment record.
+
+The independent closure review corrected historical parent-ownership validation: retrieval now rejects mismatched profile canonical-artifact SHA-256, canonical schema fingerprint, profiling configuration fingerprint, materialization source snapshot, or materialization schema fingerprint. This prevents a semantically recomputable assessment record from surviving solely because the parent profile metadata changed.
+
+Creation and summary responses enforce `max_response_bytes`. Persisted immutable records remain authoritative; a response-budget failure does not imply metadata rollback.
+
+Verification limits:
+
+- One mutation lock and bounded 128-rule/8 MiB result ceilings.
+- Keyset history pagination and offset page retrieval for observations/outcomes.
+- Controlled 413 resource failures, 409 lock conflicts, 422 integrity failures, and 499 async cancellation.
+- Real subprocess interruption is verified for `os._exit(9)` before commit and after commit on Windows.
+- Real POSIX interruption remains the only non-Windows interruption limitation.

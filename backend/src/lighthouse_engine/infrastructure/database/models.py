@@ -301,6 +301,17 @@ class ProfilingRecordORM(Base):
             "ix_profiling_records_materialization_created", "materialization_id", "created_at_utc"
         ),
         Index("ix_profiling_records_dataset_created", "dataset_id", "created_at_utc"),
+        Index(
+            "uq_profiling_records_ownership",
+            "id",
+            "dataset_id",
+            "source_snapshot_id",
+            "materialization_id",
+            "canonical_artifact_id",
+            "profile_identity_fingerprint",
+            "profile_result_sha256",
+            unique=True,
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -441,3 +452,186 @@ class DeletionOperationArtifactORM(Base):
     file_device_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     file_inode: Mapped[str | None] = mapped_column(String(64), nullable=True)
     transfer_state: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+class QualityAssessmentRecordORM(Base):
+    """Immutable persisted quality assessment bound to one verified profile and materialization."""
+
+    __tablename__ = "quality_assessment_records"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["source_snapshot_id", "dataset_id"],
+            ["source_snapshots.id", "source_snapshots.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_qa_snapshot_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["canonical_artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_qa_artifact_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["materialization_id", "dataset_id", "source_snapshot_id", "canonical_artifact_id"],
+            [
+                "connector_materializations.id",
+                "connector_materializations.dataset_id",
+                "connector_materializations.source_snapshot_id",
+                "connector_materializations.derived_artifact_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_qa_materialization_same_ownership",
+        ),
+        ForeignKeyConstraint(
+            [
+                "profile_id",
+                "dataset_id",
+                "source_snapshot_id",
+                "materialization_id",
+                "canonical_artifact_id",
+                "profile_identity_fingerprint",
+                "profile_result_sha256",
+            ],
+            [
+                "profiling_records.id",
+                "profiling_records.dataset_id",
+                "profiling_records.source_snapshot_id",
+                "profiling_records.materialization_id",
+                "profiling_records.canonical_artifact_id",
+                "profiling_records.profile_identity_fingerprint",
+                "profiling_records.profile_result_sha256",
+            ],
+            ondelete="RESTRICT",
+            name="fk_qa_profile_same_ownership",
+        ),
+        UniqueConstraint(
+            "assessment_identity_fingerprint",
+            name="uq_quality_assessments_identity",
+        ),
+        CheckConstraint(
+            "length(profile_identity_fingerprint) = 64",
+            name="ck_qa_profile_identity_length",
+        ),
+        CheckConstraint(
+            "length(profile_result_sha256) = 64",
+            name="ck_qa_profile_sha256_length",
+        ),
+        CheckConstraint(
+            "length(canonical_artifact_sha256) = 64",
+            name="ck_qa_artifact_sha256_length",
+        ),
+        CheckConstraint(
+            "length(canonical_schema_fingerprint) = 64",
+            name="ck_qa_schema_fp_length",
+        ),
+        CheckConstraint(
+            "length(profiling_configuration_fingerprint) = 64",
+            name="ck_qa_prof_config_fp_length",
+        ),
+        CheckConstraint(
+            "length(assessment_configuration_fingerprint) = 64",
+            name="ck_qa_assess_config_fp_length",
+        ),
+        CheckConstraint(
+            "length(assessment_identity_fingerprint) = 64",
+            name="ck_qa_assess_identity_length",
+        ),
+        CheckConstraint(
+            "length(assessment_result_sha256) = 64",
+            name="ck_qa_assess_result_sha256_length",
+        ),
+        CheckConstraint(
+            "total_configured_rules >= 0 AND passed_rules >= 0 "
+            "AND failed_rules >= 0 AND unevaluated_rules >= 0 "
+            "AND (passed_rules + failed_rules + unevaluated_rules) = total_configured_rules",
+            name="ck_qa_rule_count_invariant",
+        ),
+        CheckConstraint(
+            "critical_failed_rules >= 0 AND critical_failed_rules <= failed_rules "
+            "AND critical_unevaluated_rules >= 0 "
+            "AND critical_unevaluated_rules <= unevaluated_rules",
+            name="ck_qa_critical_count_invariant",
+        ),
+        CheckConstraint("observation_count >= 0", name="ck_qa_observation_count_nonneg"),
+        CheckConstraint("assessment_byte_size >= 0", name="ck_qa_byte_size_nonneg"),
+        CheckConstraint(
+            "overall_outcome IN ('observation_only', 'critical_failed_and_incomplete', "
+            "'critical_failed', 'failed_and_incomplete', 'failed', "
+            "'incomplete_critical_evidence', 'incomplete', 'all_passed')",
+            name="ck_qa_overall_outcome_valid",
+        ),
+        CheckConstraint(
+            "evidence_trust_boundary IN ("
+            "'persisted_profile_and_ownership_verified', "
+            "'full_storage_and_artifact_verified')",
+            name="ck_qa_trust_boundary_valid",
+        ),
+        Index(
+            "ix_quality_assessments_profile_created",
+            "profile_id",
+            "created_at_utc",
+        ),
+        Index(
+            "ix_quality_assessments_dataset_created",
+            "dataset_id",
+            "created_at_utc",
+        ),
+        Index(
+            "ix_quality_assessments_mat_created",
+            "materialization_id",
+            "created_at_utc",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    source_snapshot_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("source_snapshots.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    materialization_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("connector_materializations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    canonical_artifact_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    profile_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("profiling_records.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    profile_identity_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_result_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonical_artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonical_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    profiling_configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    assessment_config_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    assessment_configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    metric_registry_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    algorithm_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    result_schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_trust_boundary: Mapped[str] = mapped_column(String(64), nullable=False)
+    assessment_identity_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    configuration_json: Mapped[str] = mapped_column(Text, nullable=False)
+    overall_outcome: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_observation_only: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    total_configured_rules: Mapped[int] = mapped_column(Integer, nullable=False)
+    passed_rules: Mapped[int] = mapped_column(Integer, nullable=False)
+    failed_rules: Mapped[int] = mapped_column(Integer, nullable=False)
+    unevaluated_rules: Mapped[int] = mapped_column(Integer, nullable=False)
+    critical_failed_rules: Mapped[int] = mapped_column(Integer, nullable=False)
+    critical_unevaluated_rules: Mapped[int] = mapped_column(Integer, nullable=False)
+    observation_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    assessment_json: Mapped[str] = mapped_column(Text, nullable=False)
+    assessment_result_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    assessment_byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)

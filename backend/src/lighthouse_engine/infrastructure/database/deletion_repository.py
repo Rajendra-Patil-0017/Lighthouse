@@ -35,6 +35,7 @@ from lighthouse_engine.infrastructure.database.models import (
     DeletionOperationORM,
     IngestionRecordORM,
     ProfilingRecordORM,
+    QualityAssessmentRecordORM,
     SourceSnapshotORM,
 )
 
@@ -433,6 +434,7 @@ def commit_dataset_metadata_deletion_tx(
     snapshot_ids: Sequence[str],
     artifact_ids: Sequence[str],
     profile_ids: Sequence[str] = (),
+    quality_assessment_ids: Sequence[str] = (),
     now_utc: dt.datetime,
     before_commit_hook: Callable[[str], None] | None = None,
 ) -> DeletionOperationRecord:
@@ -502,6 +504,14 @@ def commit_dataset_metadata_deletion_tx(
             )
             or 0
         )
+        actual_qa_count = int(
+            session.scalar(
+                select(func.count(QualityAssessmentRecordORM.id)).where(
+                    QualityAssessmentRecordORM.dataset_id == ds_str
+                )
+            )
+            or 0
+        )
 
         if (
             actual_mat_count != len(materialization_ids)
@@ -509,10 +519,29 @@ def commit_dataset_metadata_deletion_tx(
             or actual_snap_count != len(snapshot_ids)
             or actual_art_count != len(artifact_ids)
             or actual_profile_count != len(profile_ids)
+            or actual_qa_count != len(quality_assessment_ids)
         ):
             raise StateConflictError("Database dependency counts changed prior to deletion commit.")
 
-        # 1. profiling records
+        # 1. quality assessment records (leaf dependents on profiling_records)
+        del_qa = 0
+        for chunk in _chunked(quality_assessment_ids):
+            res = cast(
+                CursorResult[Any],
+                session.execute(
+                    delete(QualityAssessmentRecordORM).where(
+                        QualityAssessmentRecordORM.dataset_id == ds_str,
+                        QualityAssessmentRecordORM.id.in_(chunk),
+                    )
+                ),
+            )
+            del_qa += int(res.rowcount or 0)
+        if del_qa != len(quality_assessment_ids):
+            raise StateConflictError(
+                "Quality assessment record deletion affected unexpected row count."
+            )
+
+        # 2. profiling records
         del_profile = 0
         for chunk in _chunked(profile_ids):
             res = cast(

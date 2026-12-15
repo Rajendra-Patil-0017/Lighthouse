@@ -68,6 +68,8 @@ build/
 .vite/
 coverage/
 verification/
+!docs/verification/
+!docs/verification/PART_3_2_3_FINAL_ACCEPTANCE.md
 *.tsbuildinfo
 playwright-report/
 test-results/

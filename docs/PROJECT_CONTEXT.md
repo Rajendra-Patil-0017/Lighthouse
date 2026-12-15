@@ -63,7 +63,7 @@ Provide a local-first, single-user reliability platform where recurring CSV and 
 
 ## Current Development Stage & User Research Gate
 
-- **Current stage**: Phase 0 — Technical Feasibility (Part 0.2: Experimental Workspace Setup).
+- **Current stage**: Phase 1 — Production Foundation (`Parts 1.1–1.4.4`), Phase 2 — Ingestion/Connectors/Management/Previews/Deletion (`Parts 2.1–2.4.3`), and Phase 3.1–3.2 — Data Profiling & Quality Assessment (`Parts 3.1.1–3.2.3`; pending developer acceptance on `3.2.2`–`3.2.3`) are implemented; Phase 3.3+ (transformations, recommendations, pipelines, quarantine, recovery) and Phase 6 feature UI remain unimplemented.
 - **User research gate**: At least **ten potential users** must be contacted before production UI development begins (Phase 1.4). All outreach results—including unsuccessful attempts—must be recorded honestly.
 
 ## Career & Portfolio Objectives

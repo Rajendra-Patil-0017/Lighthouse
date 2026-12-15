@@ -633,6 +633,7 @@ class DeletionImpactSummarySchema(BaseModel):
     succeeded_materialization_count: int = Field(ge=0)
     failed_materialization_count: int = Field(ge=0)
     profile_record_count: int = Field(default=0, ge=0)
+    quality_assessment_record_count: int = Field(default=0, ge=0)
     total_artifact_count: int = Field(ge=0)
     artifact_counts_by_category: dict[str, int]
     present_artifact_count: int = Field(ge=0)
@@ -742,3 +743,273 @@ class DeletionOperationStatusResponse(BaseModel):
     created_at_utc: dt.datetime
     updated_at_utc: dt.datetime
     completed_at_utc: dt.datetime | None = None
+
+
+class QualityExpectationRequestItem(BaseModel):
+    """OpenAPI schema representation of one quality assessment expectation rule."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rule_id: str | None = None
+    metric_id: str
+    scope: Literal["dataset", "column"]
+    column_name: str | None = None
+    operator: Literal["eq", "ne", "gt", "gte", "lt", "lte"]
+    threshold: int | str
+    severity: Literal["critical", "standard", "warning", "informational"]
+    label: str | None = None
+
+
+class QualityAssessmentCreateRequest(BaseModel):
+    """OpenAPI schema representation of manual quality assessment execution request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    config_version: str = "quality_assessment_config_v1"
+    metric_registry_version: str = "quality_metric_registry_v1"
+    expectations: list[QualityExpectationRequestItem] = Field(default_factory=list)
+
+
+class QualityExactRatioSchema(BaseModel):
+    """Exact rational quantity serialized without float rounding drift."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    numerator: int = Field(ge=0)
+    denominator: int = Field(ge=1)
+
+
+class QualityFailureCountsSchema(BaseModel):
+    """Failed rule counts broken down by severity tier."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    critical: int = Field(ge=0)
+    standard: int = Field(ge=0)
+    warning: int = Field(ge=0)
+    informational: int = Field(ge=0)
+
+
+class QualityOutcomeConditionsSchema(BaseModel):
+    """Deterministic boolean condition flags derived from quality rule outcomes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_observation_only: bool
+    all_configured_rules_passed: bool
+    has_failed_expectations: bool
+    has_unevaluated_expectations: bool
+    has_critical_failure: bool
+    has_unresolved_critical_evidence: bool
+
+
+class QualityAssessmentSummaryMetricsSchema(BaseModel):
+    """Aggregate quality summary metrics omitting multi-MB observation/outcome lists."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_configured_rules: int = Field(ge=0)
+    passed_rules: int = Field(ge=0)
+    failed_rules: int = Field(ge=0)
+    unevaluated_rules: int = Field(ge=0)
+    critical_failed_rules: int = Field(ge=0)
+    critical_unevaluated_rules: int = Field(ge=0)
+    failures_by_severity: QualityFailureCountsSchema
+    rule_satisfaction_score: QualityExactRatioSchema | None = None
+    evaluation_coverage: QualityExactRatioSchema | None = None
+    overall_outcome: Literal[
+        "observation_only",
+        "critical_failed_and_incomplete",
+        "critical_failed",
+        "failed_and_incomplete",
+        "failed",
+        "incomplete_critical_evidence",
+        "incomplete",
+        "all_passed",
+    ]
+
+
+class QualityAssessmentExecutionResponse(BaseModel):
+    """Compact newly-created or reused quality assessment execution receipt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    canonical_artifact_id: str
+    profile_id: str
+    profile_identity_fingerprint: str
+    profile_result_sha256: str
+    canonical_artifact_sha256: str
+    canonical_schema_fingerprint: str
+    profiling_configuration_fingerprint: str
+    assessment_config_version: str
+    assessment_configuration_fingerprint: str
+    metric_registry_version: str
+    algorithm_version: str
+    result_schema_version: str
+    evidence_trust_boundary: str
+    assessment_identity_fingerprint: str
+    created_at_utc: dt.datetime
+    reused: bool
+    assessment_byte_size: int = Field(ge=0)
+    assessment_result_sha256: str
+    observation_count: int = Field(ge=0)
+    summary: QualityAssessmentSummaryMetricsSchema
+    outcome_conditions: QualityOutcomeConditionsSchema
+
+
+class QualityAssessmentSummaryResponse(BaseModel):
+    """Bounded summary retrieval for one verified quality assessment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    canonical_artifact_id: str
+    profile_id: str
+    profile_identity_fingerprint: str
+    profile_result_sha256: str
+    canonical_artifact_sha256: str
+    canonical_schema_fingerprint: str
+    profiling_configuration_fingerprint: str
+    assessment_config_version: str
+    assessment_configuration_fingerprint: str
+    metric_registry_version: str
+    algorithm_version: str
+    result_schema_version: str
+    evidence_trust_boundary: str
+    assessment_identity_fingerprint: str
+    created_at_utc: dt.datetime
+    assessment_byte_size: int = Field(ge=0)
+    assessment_result_sha256: str
+    observation_count: int = Field(ge=0)
+    summary: QualityAssessmentSummaryMetricsSchema
+    outcome_conditions: QualityOutcomeConditionsSchema
+
+
+class QualityAssessmentHistoryItemSchema(BaseModel):
+    """Compact assessment history item omitting assessment_json."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str
+    profile_id: str
+    assessment_identity_fingerprint: str
+    assessment_configuration_fingerprint: str
+    assessment_config_version: str
+    metric_registry_version: str
+    algorithm_version: str
+    result_schema_version: str
+    overall_outcome: str
+    is_observation_only: bool
+    total_configured_rules: int = Field(ge=0)
+    passed_rules: int = Field(ge=0)
+    failed_rules: int = Field(ge=0)
+    unevaluated_rules: int = Field(ge=0)
+    critical_failed_rules: int = Field(ge=0)
+    critical_unevaluated_rules: int = Field(ge=0)
+    observation_count: int = Field(ge=0)
+    assessment_byte_size: int = Field(ge=0)
+    assessment_result_sha256: str
+    created_at_utc: dt.datetime
+
+
+class QualityAssessmentHistoryResponse(BaseModel):
+    """Bounded quality assessment history page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[QualityAssessmentHistoryItemSchema]
+    next_cursor: str | None = None
+    response_budget_limited: bool = False
+
+
+class QualityObservationItemSchema(BaseModel):
+    """One verified objective dataset- or column-level quality observation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric_id: str
+    scope: str
+    column_name: str | None = None
+    population: str
+    unit: str
+    availability: str
+    count_value: int | None = None
+    numerator: int | None = None
+    denominator: int | None = None
+    explanation_code: str
+
+
+class QualityObservationsResponse(BaseModel):
+    """Bounded paginated quality observations response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str
+    profile_id: str
+    items: list[QualityObservationItemSchema]
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    returned_count: int = Field(ge=0)
+    total_count: int = Field(ge=0)
+    unfiltered_total_count: int = Field(ge=0)
+    has_more: bool
+    next_offset: int | None = None
+    response_budget_limited: bool
+
+
+class QualityObservedMeasurementSchema(BaseModel):
+    """Measured value associated with one evaluated expectation rule."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    unit: str
+    availability: str
+    count_value: int | None = None
+    numerator: int | None = None
+    denominator: int | None = None
+    explanation_code: str
+
+
+class QualityRuleOutcomeItemSchema(BaseModel):
+    """One verified deterministic rule evaluation outcome."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rule_id: str | None = None
+    metric_id: str
+    scope: str
+    column_name: str | None = None
+    population: str
+    operator: str
+    expected_threshold: str
+    observed_measurement: QualityObservedMeasurementSchema
+    status: str
+    severity: str
+    reason_code: str | None = None
+    evidence_profile_id: str
+    explanation: str
+
+
+class QualityOutcomesResponse(BaseModel):
+    """Bounded paginated quality rule outcomes response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str
+    profile_id: str
+    items: list[QualityRuleOutcomeItemSchema]
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    returned_count: int = Field(ge=0)
+    total_count: int = Field(ge=0)
+    unfiltered_total_count: int = Field(ge=0)
+    has_more: bool
+    next_offset: int | None = None
+    response_budget_limited: bool

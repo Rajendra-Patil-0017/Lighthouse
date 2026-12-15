@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
 from collections.abc import AsyncIterator
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
@@ -45,6 +46,12 @@ from lighthouse_engine.api.schemas import (
     ProfilingHistoryItemSchema,
     ProfilingHistoryResponse,
     ProfilingRequest,
+    QualityAssessmentCreateRequest,
+    QualityAssessmentExecutionResponse,
+    QualityAssessmentHistoryResponse,
+    QualityAssessmentSummaryResponse,
+    QualityObservationsResponse,
+    QualityOutcomesResponse,
     ReadinessChecks,
     ReadinessResponse,
     RegisteredSchemaResponse,
@@ -99,6 +106,13 @@ from lighthouse_engine.application.profiling import (
     get_profile_detail_sync,
     list_profile_history_sync,
 )
+from lighthouse_engine.application.quality_assessment import (
+    execute_manual_quality_assessment_async,
+    get_quality_assessment_summary_sync,
+    list_quality_assessment_history_sync,
+    list_quality_assessment_observations_sync,
+    list_quality_assessment_outcomes_sync,
+)
 from lighthouse_engine.config import OWNED_SUBDIRECTORIES, AppConfig
 from lighthouse_engine.domain.connectors import ConnectorConfig
 from lighthouse_engine.domain.deletion import (
@@ -106,6 +120,7 @@ from lighthouse_engine.domain.deletion import (
     DeletionOperationSummary,
 )
 from lighthouse_engine.domain.identifiers import (
+    AssessmentId,
     DatasetId,
     DeletionOperationId,
     MaterializationId,
@@ -118,9 +133,12 @@ from lighthouse_engine.domain.ingestion import (
     validate_idempotency_key,
 )
 from lighthouse_engine.domain.profiling import SemanticProfilingConfiguration
+from lighthouse_engine.domain.quality import QualityAssessmentConfiguration
+from lighthouse_engine.domain.quality_evaluation import derive_outcome_conditions
 from lighthouse_engine.errors import (
     InvalidInputError,
     PayloadTooLargeError,
+    QualityAssessmentResourceLimitError,
     ServiceUnavailableError,
     UnsupportedFormatError,
 )
@@ -1315,6 +1333,7 @@ async def get_dataset_deletion_plan(
             succeeded_materialization_count=len(inv.succeeded_materialization_ids),
             failed_materialization_count=len(inv.failed_materialization_ids),
             profile_record_count=inv.profile_record_count,
+            quality_assessment_record_count=inv.quality_assessment_record_count,
             total_artifact_count=len(inv.artifacts),
             artifact_counts_by_category=dict(inv.artifact_counts_by_category),
             present_artifact_count=inv.present_artifact_count,
@@ -1588,3 +1607,474 @@ async def get_deletion_operation(
         _serialize_deletion_operation_summary(summary),
         request_id=req_id,
     )
+
+
+def _strict_request_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("Duplicate JSON object key.")
+        out[key] = value
+    return out
+
+
+def _reject_non_finite_request_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+async def _parse_strict_bounded_json_mapping(
+    request: Request,
+    *,
+    max_bytes: int,
+) -> dict[str, Any]:
+    content_type = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise InvalidInputError(
+            "Request requires an application/json Content-Type.",
+            context={"header": "Content-Type"},
+        )
+    declared_len = request.headers.get("Content-Length")
+    if declared_len is not None:
+        try:
+            if int(declared_len) > max_bytes:
+                raise PayloadTooLargeError(
+                    "JSON request body exceeds maximum permitted size.",
+                    context={"max_bytes": max_bytes},
+                )
+        except ValueError:
+            pass
+    raw_body = await request.body()
+    if len(raw_body) > max_bytes:
+        raise PayloadTooLargeError(
+            "JSON request body exceeds maximum permitted size.",
+            context={"max_bytes": max_bytes},
+        )
+    try:
+        decoded = raw_body.decode("utf-8")
+        parsed = json.loads(
+            decoded,
+            object_pairs_hook=_strict_request_json_pairs,
+            parse_constant=_reject_non_finite_request_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise InvalidInputError("Invalid or non-strict JSON request body.") from exc
+    if not isinstance(parsed, dict):
+        raise InvalidInputError("Request JSON body must be a JSON object.")
+    return parsed
+
+
+def _serialize_exact_ratio(ratio: Any) -> dict[str, int] | None:
+    if ratio is None:
+        return None
+    return {
+        "numerator": int(ratio.numerator),
+        "denominator": int(ratio.denominator),
+    }
+
+
+def _build_assessment_summary_and_conditions(result: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    cond = derive_outcome_conditions(result)
+    summary_dict = {
+        "total_configured_rules": result.total_configured_rules,
+        "passed_rules": result.passed_rules,
+        "failed_rules": result.failed_rules,
+        "unevaluated_rules": result.unevaluated_rules,
+        "critical_failed_rules": result.critical_failed_rules,
+        "critical_unevaluated_rules": result.critical_unevaluated_rules,
+        "failures_by_severity": {
+            "critical": result.failures_by_severity.critical,
+            "standard": result.failures_by_severity.standard,
+            "warning": result.failures_by_severity.warning,
+            "informational": result.failures_by_severity.informational,
+        },
+        "rule_satisfaction_score": _serialize_exact_ratio(result.rule_satisfaction_score),
+        "evaluation_coverage": _serialize_exact_ratio(result.evaluation_coverage),
+        "overall_outcome": result.overall_outcome,
+    }
+    cond_dict = {
+        "is_observation_only": cond.is_observation_only,
+        "all_configured_rules_passed": cond.all_configured_rules_passed,
+        "has_failed_expectations": cond.has_failed_expectations,
+        "has_unevaluated_expectations": cond.has_unevaluated_expectations,
+        "has_critical_failure": cond.has_critical_failure,
+        "has_unresolved_critical_evidence": cond.has_unresolved_critical_evidence,
+    }
+    return summary_dict, cond_dict
+
+
+def _serialize_assessment_summary_payload(
+    rec: Any,
+    result: Any,
+    *,
+    reused: bool | None = None,
+) -> dict[str, Any]:
+    summary_dict, cond_dict = _build_assessment_summary_and_conditions(result)
+    payload: dict[str, Any] = {
+        "assessment_id": str(rec.id),
+        "dataset_id": str(rec.dataset_id),
+        "source_snapshot_id": str(rec.source_snapshot_id),
+        "materialization_id": str(rec.materialization_id),
+        "canonical_artifact_id": str(rec.canonical_artifact_id),
+        "profile_id": str(rec.profile_id),
+        "profile_identity_fingerprint": rec.profile_identity_fingerprint,
+        "profile_result_sha256": rec.profile_result_sha256,
+        "canonical_artifact_sha256": rec.canonical_artifact_sha256,
+        "canonical_schema_fingerprint": rec.canonical_schema_fingerprint,
+        "profiling_configuration_fingerprint": rec.profiling_configuration_fingerprint,
+        "assessment_config_version": rec.assessment_config_version,
+        "assessment_configuration_fingerprint": rec.assessment_configuration_fingerprint,
+        "metric_registry_version": rec.metric_registry_version,
+        "algorithm_version": rec.algorithm_version,
+        "result_schema_version": rec.result_schema_version,
+        "evidence_trust_boundary": rec.evidence_trust_boundary,
+        "assessment_identity_fingerprint": rec.assessment_identity_fingerprint,
+        "created_at_utc": rec.created_at_utc.astimezone(dt.UTC).isoformat(),
+        "assessment_byte_size": rec.assessment_byte_size,
+        "assessment_result_sha256": rec.assessment_result_sha256,
+        "observation_count": rec.observation_count,
+        "summary": summary_dict,
+        "outcome_conditions": cond_dict,
+    }
+    if reused is not None:
+        payload["reused"] = reused
+    return payload
+
+
+@router.post(
+    "/profiles/{profile_id}/assessments",
+    response_model=QualityAssessmentExecutionResponse,
+    summary="Explicitly execute or reuse a deterministic quality assessment for a verified profile",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": QualityAssessmentCreateRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_profile_quality_assessment(
+    request: Request,
+    profile_id: str,
+) -> JSONResponse:
+    """Create or exactly reuse a persisted quality assessment bound to a verified profile."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    expected_token = cast(str, getattr(request.app.state, "mutation_token", ""))
+    verify_mutation_request(request, config, expected_token=expected_token)
+    _reject_unknown_query_params(request, frozenset())
+    raw_mapping = await _parse_strict_bounded_json_mapping(
+        request,
+        max_bytes=config.quality_assessment_policy.max_request_body_bytes,
+    )
+    assessment_config = QualityAssessmentConfiguration.from_mapping(raw_mapping)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    exec_result = await execute_manual_quality_assessment_async(
+        config,
+        sf,
+        profile_id=ProfileId(profile_id),
+        configuration=assessment_config,
+    )
+    payload = _serialize_assessment_summary_payload(
+        exec_result.record,
+        exec_result.result,
+        reused=exec_result.reused,
+    )
+    payload_bytes = len(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+    if payload_bytes > config.quality_assessment_policy.max_response_bytes:
+        raise QualityAssessmentResourceLimitError(
+            "Assessment creation summary exceeds the configured serialized byte budget.",
+            context={"max_response_bytes": config.quality_assessment_policy.max_response_bytes},
+        )
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+        status_code=200 if exec_result.reused else 201,
+    )
+
+
+@router.get(
+    "/profiles/{profile_id}/assessments",
+    response_model=QualityAssessmentHistoryResponse,
+    summary="List bounded quality assessment history for one profile",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_profile_quality_assessments(
+    request: Request,
+    profile_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> JSONResponse:
+    """List lightweight metadata history for quality assessments of a single profile."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor"}))
+    policy = config.quality_assessment_policy
+    effective_limit = policy.default_history_limit if limit is None else limit
+    if isinstance(effective_limit, bool) or not 1 <= effective_limit <= policy.max_history_limit:
+        raise InvalidInputError(
+            "Quality assessment history limit is outside the configured range.",
+            context={"field": "limit"},
+        )
+    cursor_created: dt.datetime | None = None
+    cursor_id: str | None = None
+    if cursor is not None:
+        parts = cursor.split("|", 1)
+        if len(parts) != 2 or not parts[0].endswith("Z"):
+            raise InvalidInputError("Invalid quality assessment history cursor.")
+        try:
+            cursor_created = dt.datetime.fromisoformat(parts[0])
+        except ValueError as exc:
+            raise InvalidInputError("Invalid quality assessment history cursor timestamp.") from exc
+        cursor_id = str(AssessmentId(parts[1]))
+
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_quality_assessment_history_sync,
+        config,
+        sf,
+        profile_id=ProfileId(profile_id),
+        limit=effective_limit,
+        cursor_created_at=cursor_created,
+        cursor_id=cursor_id,
+    )
+    items_list = [
+        {
+            "assessment_id": str(item.id),
+            "profile_id": str(item.profile_id),
+            "assessment_identity_fingerprint": item.assessment_identity_fingerprint,
+            "assessment_configuration_fingerprint": item.assessment_configuration_fingerprint,
+            "assessment_config_version": item.assessment_config_version,
+            "metric_registry_version": item.metric_registry_version,
+            "algorithm_version": item.algorithm_version,
+            "result_schema_version": item.result_schema_version,
+            "overall_outcome": item.overall_outcome,
+            "is_observation_only": item.is_observation_only,
+            "total_configured_rules": item.total_configured_rules,
+            "passed_rules": item.passed_rules,
+            "failed_rules": item.failed_rules,
+            "unevaluated_rules": item.unevaluated_rules,
+            "critical_failed_rules": item.critical_failed_rules,
+            "critical_unevaluated_rules": item.critical_unevaluated_rules,
+            "observation_count": item.observation_count,
+            "assessment_byte_size": item.assessment_byte_size,
+            "assessment_result_sha256": item.assessment_result_sha256,
+            "created_at_utc": item.created_at_utc.astimezone(dt.UTC).isoformat(),
+        }
+        for item in page.items
+    ]
+    next_cursor = page.next_cursor
+    budget_limited = False
+    payload: dict[str, object] = {
+        "items": items_list,
+        "next_cursor": next_cursor,
+        "response_budget_limited": budget_limited,
+    }
+    encoded_len = len(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+    if encoded_len > policy.max_response_bytes:
+        while items_list and encoded_len > policy.max_response_bytes:
+            items_list.pop()
+            budget_limited = True
+            if items_list:
+                last_raw = page.items[len(items_list) - 1]
+                ts_utc = last_raw.created_at_utc.astimezone(dt.UTC).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"
+                )
+                next_cursor = f"{ts_utc}|{str(last_raw.id)}"
+            else:
+                next_cursor = None
+            payload = {
+                "items": items_list,
+                "next_cursor": next_cursor,
+                "response_budget_limited": budget_limited,
+            }
+            encoded_len = len(
+                json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            )
+        if encoded_len > policy.max_response_bytes:
+            raise QualityAssessmentResourceLimitError(
+                "History response envelope exceeds configured byte budget.",
+                context={"max_response_bytes": policy.max_response_bytes},
+            )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/quality-assessments/{assessment_id}",
+    response_model=QualityAssessmentSummaryResponse,
+    summary="Retrieve one verified quality assessment summary",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_quality_assessment_summary(
+    request: Request,
+    assessment_id: str,
+) -> JSONResponse:
+    """Return verified bounded summary metadata and outcome flags for one assessment."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    rec, result = await asyncio.to_thread(
+        get_quality_assessment_summary_sync,
+        config,
+        sf,
+        assessment_id=AssessmentId(assessment_id),
+    )
+    payload = _serialize_assessment_summary_payload(rec, result)
+    payload_bytes = len(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+    if payload_bytes > config.quality_assessment_policy.max_response_bytes:
+        raise QualityAssessmentResourceLimitError(
+            "Assessment summary exceeds the configured serialized byte budget.",
+            context={"max_response_bytes": config.quality_assessment_policy.max_response_bytes},
+        )
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+    )
+
+
+@router.get(
+    "/quality-assessments/{assessment_id}/observations",
+    response_model=QualityObservationsResponse,
+    summary="Retrieve bounded paginated observations for one verified quality assessment",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_quality_assessment_observations(
+    request: Request,
+    assessment_id: str,
+    limit: int | None = None,
+    offset: int = 0,
+    scope: str | None = None,
+    column_name: str | None = None,
+    availability: str | None = None,
+    metric_id: str | None = None,
+) -> JSONResponse:
+    """Return bounded, byte-budgeted quality observations for one assessment."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(
+        request,
+        frozenset({"limit", "offset", "scope", "column_name", "availability", "metric_id"}),
+    )
+    policy = config.quality_assessment_policy
+    effective_limit = policy.default_observation_limit if limit is None else limit
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_quality_assessment_observations_sync,
+        config,
+        sf,
+        assessment_id=AssessmentId(assessment_id),
+        limit=effective_limit,
+        offset=offset,
+        scope=scope,
+        column_name=column_name,
+        availability=availability,
+        metric_id=metric_id,
+    )
+    payload: dict[str, object] = {
+        "assessment_id": str(page.record.id),
+        "profile_id": str(page.record.profile_id),
+        "items": [item.to_dict() for item in page.items],
+        "limit": page.limit,
+        "offset": page.offset,
+        "returned_count": len(page.items),
+        "total_count": page.total_count,
+        "unfiltered_total_count": page.unfiltered_total_count,
+        "has_more": page.has_more,
+        "next_offset": page.next_offset,
+        "response_budget_limited": page.response_budget_limited,
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/quality-assessments/{assessment_id}/outcomes",
+    response_model=QualityOutcomesResponse,
+    summary="Retrieve bounded paginated rule outcomes for one verified quality assessment",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_quality_assessment_outcomes(
+    request: Request,
+    assessment_id: str,
+    limit: int | None = None,
+    offset: int = 0,
+    status: str | None = None,
+    severity: str | None = None,
+    metric_id: str | None = None,
+) -> JSONResponse:
+    """Return bounded, byte-budgeted expectation rule outcomes for one assessment."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(
+        request,
+        frozenset({"limit", "offset", "status", "severity", "metric_id"}),
+    )
+    policy = config.quality_assessment_policy
+    effective_limit = policy.default_outcome_limit if limit is None else limit
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_quality_assessment_outcomes_sync,
+        config,
+        sf,
+        assessment_id=AssessmentId(assessment_id),
+        limit=effective_limit,
+        offset=offset,
+        status=status,
+        severity=severity,
+        metric_id=metric_id,
+    )
+    payload: dict[str, object] = {
+        "assessment_id": str(page.record.id),
+        "profile_id": str(page.record.profile_id),
+        "items": [item.to_dict() for item in page.items],
+        "limit": page.limit,
+        "offset": page.offset,
+        "returned_count": len(page.items),
+        "total_count": page.total_count,
+        "unfiltered_total_count": page.unfiltered_total_count,
+        "has_more": page.has_more,
+        "next_offset": page.next_offset,
+        "response_budget_limited": page.response_budget_limited,
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))

@@ -116,3 +116,10 @@ class ProfileId(_OpaqueId):
     """Opaque validated aggregate profiling record identifier."""
 
     _kind: str = "profile"
+
+
+@dataclass(frozen=True, slots=True)
+class AssessmentId(_OpaqueId):
+    """Opaque validated deterministic quality assessment record identifier."""
+
+    _kind: str = "assessment"

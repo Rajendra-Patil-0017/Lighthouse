@@ -66,6 +66,12 @@ class ErrorCode(StrEnum):
     PROFILING_INVALID_RESULT = "PROFILING_INVALID_RESULT"
     PROFILE_INTEGRITY_FAILED = "PROFILE_INTEGRITY_FAILED"
 
+    # Part 3.2.3 production quality assessment
+    QUALITY_ASSESSMENT_RESOURCE_LIMIT_EXCEEDED = "QUALITY_ASSESSMENT_RESOURCE_LIMIT_EXCEEDED"
+    QUALITY_ASSESSMENT_BUSY = "QUALITY_ASSESSMENT_BUSY"
+    QUALITY_ASSESSMENT_CANCELLED = "QUALITY_ASSESSMENT_CANCELLED"
+    QUALITY_ASSESSMENT_INTEGRITY_FAILED = "QUALITY_ASSESSMENT_INTEGRITY_FAILED"
+
 
 class LighthouseError(Exception):
     """Base application error separating public safe payloads from internal detail."""
@@ -347,3 +353,27 @@ class ProfilingResourceLimitError(LighthouseError):
     """Raised before partial structural profiling can return misleading full coverage."""
 
     default_code = ErrorCode.PROFILING_RESOURCE_LIMIT_EXCEEDED
+
+
+class QualityAssessmentResourceLimitError(LighthouseError):
+    """Raised when quality assessment inputs, result bytes, or response envelopes exceed bounds."""
+
+    default_code = ErrorCode.QUALITY_ASSESSMENT_RESOURCE_LIMIT_EXCEEDED
+
+
+class QualityAssessmentBusyError(LighthouseError):
+    """Raised when another active workspace operation blocks quality assessment creation."""
+
+    default_code = ErrorCode.QUALITY_ASSESSMENT_BUSY
+
+
+class QualityAssessmentCancelledError(LighthouseError):
+    """Raised when an in-flight quality assessment request is cancelled before commit."""
+
+    default_code = ErrorCode.QUALITY_ASSESSMENT_CANCELLED
+
+
+class QualityAssessmentIntegrityFailedError(LighthouseError):
+    """Raised when persisted quality assessment records fail integrity or contract checks."""
+
+    default_code = ErrorCode.QUALITY_ASSESSMENT_INTEGRITY_FAILED

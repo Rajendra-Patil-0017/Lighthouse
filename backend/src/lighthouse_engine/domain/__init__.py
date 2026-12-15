@@ -2,6 +2,7 @@
 
 from lighthouse_engine.domain.identifiers import (
     ArtifactId,
+    AssessmentId,
     DatasetId,
     ExecutionId,
     PipelineId,
@@ -34,6 +35,7 @@ __all__ = [
     "ALLOWED_EXECUTION_TRANSITIONS",
     "ApprovalStatus",
     "ArtifactId",
+    "AssessmentId",
     "ContractSeverity",
     "ColumnStructuralProfile",
     "DatasetStructuralSummary",

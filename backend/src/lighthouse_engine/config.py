@@ -433,6 +433,65 @@ class DeletionPlanningPolicy:
                 )
 
 
+@dataclass(frozen=True, slots=True)
+class QualityAssessmentPolicy:
+    """Explicit resource and pagination bounds for Part 3.2.3 production quality assessments."""
+
+    max_concurrent_assessments: int = 1
+    max_expectations: int = 128
+    max_canonical_config_bytes: int = 262_144
+    max_request_body_bytes: int = 524_288
+    max_result_json_bytes: int = 8_388_608
+    default_history_limit: int = 25
+    max_history_limit: int = 100
+    default_observation_limit: int = 50
+    max_observation_limit: int = 100
+    default_outcome_limit: int = 25
+    max_outcome_limit: int = 100
+    max_response_bytes: int = 1_048_576
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent_assessments != 1:
+            raise InvalidConfigurationError(
+                "max_concurrent_assessments must remain 1 in local foundation mode.",
+            )
+        int_checks = (
+            ("max_expectations", self.max_expectations, 1, 128),
+            ("max_canonical_config_bytes", self.max_canonical_config_bytes, 1_024, 262_144),
+            ("max_request_body_bytes", self.max_request_body_bytes, 1_024, 1_048_576),
+            ("max_result_json_bytes", self.max_result_json_bytes, 65_536, 16_777_216),
+            ("default_history_limit", self.default_history_limit, 1, 100),
+            ("max_history_limit", self.max_history_limit, 1, 100),
+            ("default_observation_limit", self.default_observation_limit, 1, 100),
+            ("max_observation_limit", self.max_observation_limit, 1, 100),
+            ("default_outcome_limit", self.default_outcome_limit, 1, 100),
+            ("max_outcome_limit", self.max_outcome_limit, 1, 100),
+            ("max_response_bytes", self.max_response_bytes, 4_096, 1_048_576),
+        )
+        for name, val, min_val, max_val in int_checks:
+            if isinstance(val, bool) or not isinstance(val, int) or not (min_val <= val <= max_val):
+                raise InvalidConfigurationError(
+                    f"QualityAssessmentPolicy.{name} must be between {min_val} and {max_val}.",
+                    context={"field": name},
+                )
+        if self.max_canonical_config_bytes > self.max_request_body_bytes:
+            raise InvalidConfigurationError(
+                "max_canonical_config_bytes cannot exceed max_request_body_bytes.",
+            )
+        if self.default_history_limit > self.max_history_limit:
+            raise InvalidConfigurationError(
+                "default_history_limit cannot exceed max_history_limit.",
+            )
+        if self.default_observation_limit > self.max_observation_limit:
+            raise InvalidConfigurationError(
+                "default_observation_limit cannot exceed max_observation_limit.",
+            )
+        if self.default_outcome_limit > self.max_outcome_limit:
+            raise InvalidConfigurationError(
+                "default_outcome_limit cannot exceed max_outcome_limit.",
+            )
+
+
 def default_workspace_root(
     *,
     system_name: str | None = None,
@@ -505,6 +564,9 @@ class AppConfig:
     production_profiling_policy: ProductionProfilingPolicy = field(
         default_factory=ProductionProfilingPolicy
     )
+    quality_assessment_policy: QualityAssessmentPolicy = field(
+        default_factory=QualityAssessmentPolicy
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace_root, Path):
@@ -558,6 +620,7 @@ class AppConfig:
         deletion_policy: DeletionPlanningPolicy | None = None,
         profiling_policy: StructuralProfilingPolicy | None = None,
         production_profiling_policy: ProductionProfilingPolicy | None = None,
+        quality_assessment_policy: QualityAssessmentPolicy | None = None,
         env: Mapping[str, str] | None = None,
     ) -> AppConfig:
         """Construct configuration from explicit override, LIGHTHOUSE_WORKSPACE, or OS default."""
@@ -589,6 +652,7 @@ class AppConfig:
             production_profiling_policy=(
                 production_profiling_policy or ProductionProfilingPolicy()
             ),
+            quality_assessment_policy=(quality_assessment_policy or QualityAssessmentPolicy()),
         )
 
     def initialize_workspace(self) -> WorkspaceLayout:

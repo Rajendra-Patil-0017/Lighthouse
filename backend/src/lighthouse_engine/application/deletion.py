@@ -290,6 +290,8 @@ def _evaluate_plan_from_state(
         same_content_other_dataset_artifact_count=bundle.same_content_other_dataset_artifact_count,
         profile_ids=bundle.profile_ids,
         profile_record_count=len(bundle.profile_ids),
+        quality_assessment_ids=bundle.quality_assessment_ids,
+        quality_assessment_record_count=len(bundle.quality_assessment_ids),
     )
 
     if all_blockers:
@@ -850,6 +852,7 @@ def execute_dataset_deletion(
                     snapshot_ids=inv.source_snapshot_ids,
                     artifact_ids=all_art_ids,
                     profile_ids=inv.profile_ids,
+                    quality_assessment_ids=inv.quality_assessment_ids,
                     now_utc=clock(),
                     before_commit_hook=(
                         (lambda stage_name: failure_hook(stage_name, None))

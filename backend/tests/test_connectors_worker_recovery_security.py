@@ -689,7 +689,7 @@ def test_alembic_8b3c1e9f4a12_populated_roundtrip_and_privacy(tmp_path: Path) ->
         conn.commit()
 
     command.upgrade(alembic_cfg, "head")
-    assert get_expected_head_revision(db_path) == "f1a2b3c4d5e6"
+    assert get_expected_head_revision(db_path) == "a7b8c9d0e1f2"
 
     eng = create_sqlite_engine(db_path)
     try:

@@ -122,6 +122,8 @@ class DeletionDependencyInventory:
     same_content_other_dataset_artifact_count: int
     profile_ids: tuple[str, ...] = ()
     profile_record_count: int = 0
+    quality_assessment_ids: tuple[str, ...] = ()
+    quality_assessment_record_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +209,8 @@ def compute_deletion_plan_fingerprint(
         "failed_materialization_ids": sorted(inventory.failed_materialization_ids),
         "profile_ids": sorted(inventory.profile_ids),
         "profile_record_count": inventory.profile_record_count,
+        "quality_assessment_ids": sorted(inventory.quality_assessment_ids),
+        "quality_assessment_record_count": inventory.quality_assessment_record_count,
         "artifact_counts_by_category": dict(sorted(inventory.artifact_counts_by_category.items())),
         "registered_artifact_bytes": inventory.registered_artifact_bytes,
         "observed_file_bytes": inventory.observed_file_bytes,

@@ -339,9 +339,9 @@ Operational limits & boundaries:
 - At `256` columns with moderate metadata density, serialized profile payload reached `808,696 B` (~`77.1%` of the `1 MiB` limit); near the `200k`-row boundary, sampled peak RSS reached `168.43 MiB` (~`32.9%` of the `512 MiB` Windows Job limit).
 - Hard OS virtual-memory enforcement (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) is Windows-verified only; Linux/macOS process memory limits and real-POSIX interrupted hard-link verification remain deferred platform items.
 
-### Future Part 3.2 Data Quality Scoring Integration Contract
+### Part 3.2 Data Quality Scoring Integration Contract
 
-Part `3.2` remains unimplemented. When implemented, quality scoring consumes only validated persisted aggregate profiles (`profiling_records` / `GET /api/v1/profiles/{profile_id}`):
+Parts `3.2.1`–`3.2.3` consume only validated persisted `v2` aggregate profiles (`profiling_records` / `GET /api/v1/profiles/{profile_id}`) combined with Level 2 verified canonical Parquet artifacts:
 
 - **Authoritative Inputs**: Identity and lineage bindings (`profile_id`, `materialization_id`, `canonical_schema_fingerprint`, `configuration_fingerprint`, `algorithm_version`, `result_schema_version`), dataset/column completeness breakdown (`null`, `empty_string`, `whitespace_only`, `non_blank`), ASCII `potential_missing_marker` observations, exact complete-row duplicate counts (`dataset_duplicates`), lexical numeric/Boolean/date parsing counts/ratios and representation-risk counts (`leading_zero_integer_candidate_count`, `signed_int64_out_of_range_count`, `integer_above_binary64_exact_integer_range_count`, `exponent_out_of_analysis_limit_count`, `binary64_risk_count`), exact distinctness/singleton/repeated-group counts, and UTF-8 / code-point length statistics (`length_statistics`). See [DATA_QUALITY_ASSESSMENT.md](DATA_QUALITY_ASSESSMENT.md) for the Part `3.2.1` quality-assessment domain contract.
 - **Boundary Invariants & Non-Claims**: `Part 3.1` supplies deterministic measurements only; it defines **no** quality-scoring weights, pass/fail thresholds, schema-drift actions, transformation rules, quarantine criteria, or raw cell samples. Future Part `3.2` must bind every computed score to the exact `profile_identity_fingerprint` and never silently mutate source snapshots, canonical Parquet artifacts, or historical profile records.

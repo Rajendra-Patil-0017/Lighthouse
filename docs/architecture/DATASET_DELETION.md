@@ -15,7 +15,7 @@
 
 ## 2. Authoritative SQLite Dependency Graph & Deletion Order
 
-SQLite enforces `PRAGMA foreign_keys = ON` with `ON DELETE RESTRICT` and composite same-dataset/ownership foreign keys across all persisted Part 1.3–3.1.3 tables (migrations `c4e9a1f2b803` -> `d7f1a2b3c4d5` -> `e4a1b2c3d4e5` -> `f1a2b3c4d5e6`):
+SQLite enforces `PRAGMA foreign_keys = ON` with `ON DELETE RESTRICT` and composite same-dataset/ownership foreign keys across all persisted Part 1.3–3.2.3 tables (migrations `c4e9a1f2b803` -> `d7f1a2b3c4d5` -> `e4a1b2c3d4e5` -> `f1a2b3c4d5e6` -> `a7b8c9d0e1f2`):
 
 ```mermaid
 flowchart TD
@@ -32,12 +32,13 @@ flowchart TD
 
 `discover_dataset_deletion_dependencies_tx()` discovers all dependencies bound by `DeletionPlanningPolicy.max_dependency_records` (`10,000` default) and rejects overflow with `409 DELETION_BLOCKED` rather than building an incomplete plan:
 
-1. `profiling_records` (by exact discovered `profile_ids`)
-2. `connector_materializations` (both `succeeded` and `failed`, omitting large `config_json`/`schema_json`/`provenance_json`/`diagnostics_json` blobs during planning)
-3. `ingestion_records`
-4. `source_snapshots`
-5. `artifacts` across all registered `ArtifactCategory` values (`source_snapshot`, `canonical_dataset`, and reserved categories `processed_output`, `quarantine`, `staging`, `orphan`, `preview`)
-6. `datasets` root row
+1. `quality_assessment_records` (by exact discovered `quality_assessment_ids`, removed first before `profiling_records` and included in `plan_fingerprint` / `quality_assessment_record_count`)
+2. `profiling_records` (by exact discovered `profile_ids`)
+3. `connector_materializations` (both `succeeded` and `failed`, omitting large `config_json`/`schema_json`/`provenance_json`/`diagnostics_json` blobs during planning)
+4. `ingestion_records`
+5. `source_snapshots`
+6. `artifacts` across all registered `ArtifactCategory` values (`source_snapshot`, `canonical_dataset`, and reserved categories `processed_output`, `quarantine`, `staging`, `orphan`, `preview`)
+7. `datasets` root row
 
 Cross-dataset FK corruption (e.g., another dataset's materialization or snapshot referencing an artifact of the target dataset) or broken metadata references are flagged immediately as `BLOCKER` issues. Same-content artifacts (`sha256_hex` match in another dataset with distinct `dataset_id`, `artifact_id`, and `relative_path`) are counted for visibility (`same_content_other_dataset_artifact_count`) and **never** block deletion or create plan staleness.
 
