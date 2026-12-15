@@ -1,6 +1,6 @@
-# Lighthouse Data Quality Assessment Foundation (`Part 3.2.1`)
+# Lighthouse Data Quality Assessment Foundation & Scoring Engine (`Parts 3.2.1–3.2.2`)
 
-> **Milestone Status:** `Part 3.2.1` (Domain foundation, built-in metric registry, validated evidence adapter, observation extraction, expectation configuration, and deterministic identity contracts) is implemented in `backend/src/lighthouse_engine/domain/quality.py` pending developer review. **`Part 3.2.2` (deterministic scoring engine) and `Part 3.2.3` (database persistence, migrations, API endpoints, deletion integration) remain NOT IMPLEMENTED.**
+> **Milestone Status:** `Part 3.2.1` (Domain foundation, metric registry, evidence adapter, configs, identity) and `Part 3.2.2` (Deterministic scoring engine, exact comparisons, canonical serialization, SHA-256 result digest, and three-layer result validation in [`domain/quality_evaluation.py`](../../backend/src/lighthouse_engine/domain/quality_evaluation.py)) are implemented pending developer review. **`Part 3.2.3` (database persistence, migrations, repositories, API endpoints, deletion integration) remains NOT IMPLEMENTED.**
 
 ## Six Approved Product Decisions
 
@@ -169,12 +169,25 @@ Version constants:
 
 `QualityAssessmentIdentity` hashes (`dataset_id`, `materialization_id`, `profile_id`, `profile_identity_fingerprint`, `profile_result_sha256`, `assessment_configuration_fingerprint`, `profiling_algorithm_version`, `metric_registry_version`, `algorithm_version`, `result_schema_version`) cleanly without runtime timestamps or temporary paths.
 
-Future Part `3.2.2` deterministic evaluator contract:
+Part `3.2.2` deterministic evaluator (implemented in [`domain/quality_evaluation.py`](../../backend/src/lighthouse_engine/domain/quality_evaluation.py)):
 
-- Evaluates each rule using exact `ExactRatio.as_fraction` (or exact count integers) against `QualityThreshold` producing `QualityRuleOutcome` (`pass | fail | not_evaluated`).
-- Uniformly includes all configured severities (`critical`, `standard` default, `warning`, `informational`) in `total_configured_rules = passed_rules + failed_rules + unevaluated_rules`, `rule_satisfaction_score = passed / (passed + failed)` (undefined `None` if `0` evaluated), and `evaluation_coverage = (passed + failed) / total_configured_rules` (undefined `None` if empty configuration). Unconfigured `QualityObservation`s never participate.
-- Surfaces `critical_failed_rules`, `critical_unevaluated_rules`, and `failures_by_severity` independently from numerical satisfaction.
+- **Entry Point**: `evaluate_quality_assessment(evidence, configuration) -> QualityAssessmentResult` and `evaluate_single_expectation(evidence, expectation) -> QualityRuleOutcome`. Zero Polars, SQLite, FastAPI, subprocess, or filesystem access; preserves `evidence.identity.trust_boundary_level` without fabricating storage/checksum proof.
+- **Exact Comparisons**: Count metrics compare exact `int` values; ratio metrics compare `ExactRatio.as_fraction` against `Fraction(threshold.decimal_value)` across all six operators (`eq`, `ne`, `gt`, `gte`, `lt`, `lte`) with zero rounding tolerances.
+- **Outcomes & Reason Codes**: Valid rules yield `pass` (`EXPECTATION_SATISFIED`), `fail` (`EXPECTATION_NOT_SATISFIED`), or `not_evaluated` (`ZERO_DENOMINATOR` / `EVIDENCE_UNAVAILABLE`). Invalid configurations or corrupted evidence raise `InvalidInputError` or `DataIntegrityError` rather than `not_evaluated`.
+- **Independent Outcome Conditions & Precedence**: Preserves coexisting boolean indicators (`QualityOutcomeConditions`: `is_observation_only`, `all_configured_rules_passed`, `has_failed_expectations`, `has_unevaluated_expectations`, `has_critical_failure`, `has_unresolved_critical_evidence`) alongside counts and deterministic `overall_outcome` (`observation_only`, `critical_failed_and_incomplete`, `critical_failed`, `failed_and_incomplete`, `failed`, `incomplete_critical_evidence`, `incomplete`, `all_passed`).
+- **Explanations**: `format_rule_explanation(outcome)` discloses measured population and notes conditional candidate subsets (`column_iso_date_shaped_values`, `column_slash_date_shaped_values`, `column_numeric_integer_candidates`, etc.) so conditional compliance is never presented as full-column conformance.
+- **Canonical Serialization, Digest & Three-Layer Validation**: `canonical_assessment_result_bytes()` compacts redundant per-observation metadata cleanly while retaining lossless `QualityEvidenceIdentity` bindings (`canonical_schema_fingerprint`, `profiling_configuration_fingerprint`, `evidence_trust_boundary`), `compute_assessment_result_digest()` hashes exact bytes via SHA-256 (distinct from `assessment_identity_fingerprint`), `deserialize_and_validate_assessment_result()` enforces closed-schema round trips and non-finite JSON rejection, and `validate_quality_assessment_result(result, evidence=..., configuration=...)` verifies structural accounting plus authoritative recomputed threshold equivalence.
 
-Future Part `3.2.3` production integration boundary (unimplemented):
+Measured complete canonical `QualityAssessmentResult` footprints (Windows, bounded pure-Python execution):
 
-- Load committed `profiling_records` row, verify SHA-256 `profile_result_sha256` and active/recovery-blocked deletion state, run evaluator on bounded evidence + validated config, persist immutable assessment records (`quality_assessment_records` — deferred to `3.2.3`), reuse exact identities safely, expose keyset-paginated history & detail endpoints, and integrate assessment dependencies into `deletion_plan` / transactional deletion removal (deleting assessment rows before parent `profiling_records`).
+| Workload | Observations | Rules | Adapt (ms) | Eval (ms) | Validate (ms) | Serialize (ms) | Digest (ms) | Serialized Size |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `small_5x3` | 192 | 3 | 0.27 | 1.28 | 2.31 | 0.58 | 0.55 | 52,982 B |
+| `medium_100x24` | 1,368 | 24 | 1.69 | 7.26 | 16.11 | 3.88 | 4.00 | 373,530 B |
+| `unicode_escape_64x64` | 3,608 | 64 | 4.51 | 23.66 | 74.32 | 21.52 | 12.38 | 1,005,156 B |
+| `max_256_obs_only` | 14,360 | 0 | 34.02 | 79.42 | 198.52 | 37.69 | 40.02 | 3,802,101 B |
+| `max_256_128rules` | 14,360 | 128 | 17.27 | 71.89 | 189.11 | 69.81 | 55.05 | 3,859,888 B |
+
+Future `Part 3.2.3` production integration boundary (unimplemented):
+
+- Load committed `profiling_records` row, verify SHA-256 `profile_result_sha256`, ownership, required artifact policy, and active/recovery-blocked deletion state, run `evaluate_quality_assessment` and `validate_quality_assessment_result`, enforce justified size limits (note: `256`-column `14,360`-observation payloads reach `~3.68 MiB`, exceeding profiling's `1 MiB` payload limit, requiring either explicit larger persistence budgets or bounded paginated `/observations` & `/outcomes` retrieval without silent truncation), persist immutable assessment records (`quality_assessment_records` — deferred to `3.2.3`), reuse exact identities safely, expose bounded history & detail endpoints, and remove authorized assessment rows transactionally before parent `profiling_records`.
