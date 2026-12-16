@@ -1,0 +1,119 @@
+# Lighthouse Safe Data Transformation Foundation (`Part 3.3.1`)
+
+> **Milestone Status:** `Part 3.3.1` (Safe Transformation Foundation — versioned 6-operation registry, pure domain configuration/schema/accounting/lineage/identity/authorization contracts, and Polars `2.2.0` feasibility probes) is COMPLETE — accepted with documented Windows development scope warnings. Production transformation execution (`Part 3.3.2`–`3.3.3`), HTTP APIs, persistent execution history, and derived artifact publication (`Part 3.3.4`), plus `Part 3.4` recommendations, remain **NOT IMPLEMENTED**.
+
+---
+
+## 1. Confirmed Part 3.3 Product Requirements
+
+1. **Six core operation families only**: `rename_columns`, `trim_whitespace`, `replace_values`, `normalize_missing_values`, `cast_column`, and `remove_exact_duplicates`.
+2. **One operation per standalone execution**: Single configured operation per execution (simultaneous multi-column renames and multi-entry replacement maps are single operations; multi-step pipelines belong to Phase 4).
+3. **All-or-nothing strict conversion**: Any unconvertible non-null cell under `cast_column` rejects the entire run; invalid cells are never coerced to `null` or left in a typed output column.
+4. **Exact full-row deduplication only**: Requires explicit authorization; retains the first input occurrence in original order. Business-key conflict resolution, fuzzy matching, and arbitrary survivor selection are excluded.
+5. **Immutable derived outputs**: Future execution (`Part 3.3.4`) emits new versioned artifacts under `ArtifactCategory.PROCESSED_OUTPUT` (`outputs/<dataset_id>/<execution_id>/`) while keeping original sources and `canonical_v1` inputs untouched.
+6. **Narrow type-conversion target scope**: Supports signed `Int64`, exact fixed-point `Decimal(precision, scale)`, `Boolean`, and explicit `Date`. Float64, datetime, timezone, and type inference are prohibited.
+7. **Explicit manual confirmation**: Profiling observations or failed Part 3.2 quality expectations never trigger or authorize data modifications automatically.
+
+---
+
+## 2. Versioned Contracts & Module Structure (`domain/transformations.py`)
+
+Pure stdlib + `lighthouse_engine.errors` + domain-sibling imports only (zero `polars`, database, HTTP, or filesystem dependencies):
+
+- `TRANSFORMATION_OPERATION_REGISTRY_VERSION = "transformation_operation_registry_v1"`
+- `TRANSFORMATION_CONFIGURATION_VERSION = "transformation_configuration_v1"`
+- `SAFE_TRANSFORMATION_ENGINE_VERSION = "safe_transformation_engine_v1"`
+- `TRANSFORMATION_RESULT_EVIDENCE_VERSION = "transformation_result_evidence_v1"`
+- `TRANSFORMED_REPRESENTATION_VERSION = "transformed_tabular_v1"`
+- `TRANSFORMATION_AUTHORIZATION_BINDING_VERSION = "transformation_authorization_binding_v1"`
+
+| Operation ID | Version | Allowed Input Types | Schema Names Change | Values Change | Logical Types Change | Row Count Changes | Preserved Guarantees |
+|---|---|---|---|---|---|---|---|
+| `rename_columns` | `1.0.0` | `String`, `Int64`, `Decimal`, `Boolean`, `Date` | Yes | No | No | No | Positions, logical types, cell values, row count & order |
+| `trim_whitespace` | `1.0.0` | `String` | No | Yes | No | No | `None -> None`, `"" -> ""`, interior spaces preserved |
+| `replace_values` | `1.0.0` | `String` | No | Yes | No | No | Exact whole-value case-sensitive simultaneous match |
+| `normalize_missing_values` | `1.0.0` | `String` | No | Yes | No | No | Explicit markers/flags only; never infers from profiling |
+| `cast_column` | `1.0.0` | `String` | No | Yes | Yes | No | All-or-nothing strict conversion, no `Float64`, leading-zero protection |
+| `remove_exact_duplicates` | `1.0.0` | `String`, `Int64`, `Decimal`, `Boolean`, `Date` | No | No | No | Yes | Null-aware exact full-row equality, first occurrence order & survivor lineage |
+
+---
+
+## 3. Exact Configuration Policies & Bounds
+
+### Configuration Bounds
+
+- Max columns / rename mappings: `256` (`MAX_TRANSFORMATION_COLUMNS`, `MAX_RENAME_MAPPINGS`), matching `ConnectorResourcePolicy` and `StructuralProfilingPolicy`.
+- Max column name length: `1_024` UTF-8 bytes (`MAX_COLUMN_NAME_UTF8_BYTES`), rejecting empty/whitespace-only names and `__lh_`-prefixed reserved provenance names without trimming or Unicode normalization.
+- Max `replace_values` mappings: `128` (`MAX_VALUE_REPLACEMENT_MAPPINGS`).
+- Max `normalize_missing_values` markers: `32` (`MAX_MISSING_MARKERS`).
+- Max Boolean tokens per side: `32` (`MAX_BOOLEAN_TOKENS_PER_SIDE`).
+- Max scalar text value / canonical serialized configuration: `262_144` UTF-8 bytes (`256 KiB`), aligned with `ConnectorResourcePolicy.max_text_utf8_bytes` and `QualityAssessmentPolicy.max_canonical_config_bytes`.
+
+### Per-Operation Semantics
+
+- **`rename_columns`**: Closed `renames` list (`source`, `target`). Simultaneous swap (`A -> B`, `B -> A`) permitted; duplicate sources, duplicate targets, collision with unchanged columns, and all-identity (`A -> A` only) sets rejected. Preserves original column positions and `source_column_ref`.
+- **`trim_whitespace`**: Explicit column list (`columns`), `mode` (`leading`, `trailing`, `both`), and pinned `whitespace_policy = "unicode_white_space_v1"` reusing `FIXED_WHITESPACE_CHARACTERS` from `domain/profiling.py`. Leaves `\u200b` (ZWSP) and `\ufeff` (BOM) untouched. Does not coerce trimmed whitespace-only strings (`""`) to `null`.
+- **`replace_values`**: Single `String` column, exact literal `from -> to` string mappings applied simultaneously (e.g., `A -> B` and `B -> C` yields `B` and `C`, never chained `C` and `C`). Rejects duplicate sources and all-identity maps.
+- **`normalize_missing_values`**: Single `String` column; requires at least one of non-empty `exact_markers` (disallowing `""` and whitespace-only strings if `normalize_whitespace_only=True`), `normalize_empty_string=True`, or `normalize_whitespace_only=True`. Existing `null` stays `null`.
+- **`cast_column`** (`Int64`, `Decimal`, `Boolean`, `Date`):
+  - **`Int64`** (`validate_int64_literal`): Range `-9223372036854775808`..`9223372036854775807`, ASCII `^[+-]?[0-9]+\Z`. Rejects multi-digit leading-zero tokens (`"000123"`, `"+001"`, `"-001"`, `"00"`) via `LEADING_ZERO_INTEGER_PROTECTED` with no bypass flag; explicit `allow_plus_sign` (`True` default) and `allow_negative_zero` (`False` default) flags prevent unannounced sign loss. Lexically bounded magnitude check prevents arbitrary int parsing overflow.
+  - **`Decimal`** (`validate_decimal_literal`): Explicit `precision` (`1..38`, Polars `2.2.0` limit) and `scale` (`0..precision`). ASCII grammar `^[+-]?([0-9]+)(?:\.([0-9]+))?\Z` accepts `"0"`, `"0.25"`, `"0.00"`, `"100"`, `"100.00"`, `"+1.25"`, `"-0.00"`, and rejects `".5"`, `"1."`, `"1e2"`, `"NaN"`, `"Infinity"`, commas, currency symbols, and whitespace. Under the default strict policy, multi-digit leading-zero integer parts (`"000123"`, `"+001"`, `"-001"`, `"000123.00"`, `"001.25"`) are rejected via `LEADING_ZERO_INTEGER_PROTECTED` so Decimal casting cannot silently strip identifier or fixed-width padding (future opt-in formatting-loss authorization would require a separate approved decision). Rejects fractional digits `> scale` (`"100.005"` and `"100.000"` at scale `2`) via `DECIMAL_SCALE_EXCEEDED`, and significant integer digits `> precision - scale` via `DECIMAL_PRECISION_EXCEEDED`. Typed Parquet `Decimal` discards negative-zero sign (`-0.00` reads back as `0.00`); canonical source remains preserved.
+  - **`Boolean`** (`validate_boolean_literal`): Case-sensitive non-overlapping `true_tokens` / `false_tokens` (`("true",)` / `("false",)` default). No implicit case folding, trimming, or `"1"`/`"0"`/`""` truthiness coercion.
+  - **`Date`** (`validate_date_literal`): One explicit format per run (`YYYY-MM-DD`, `DD/MM/YYYY`, or `MM/DD/YYYY`). Exact ASCII digits/separators, zero whitespace, real Gregorian calendar validity (`0001-01-01`..`9999-12-31`).
+- **`remove_exact_duplicates`**: Full-row exact null-aware comparison (`comparison="full_row_exact"`), `retention="first_input_occurrence"`. Preserves leading-zero, decimal-scale, whitespace, case, and Unicode NFC/NFD distinctions in `String` data.
+
+---
+
+## 4. Representation Decision & Compatibility Findings
+
+Typed transformed outputs use **`TRANSFORMED_REPRESENTATION_VERSION = "transformed_tabular_v1"`** rather than `canonical_v1`:
+
+- Existing `preview_reader.py` (`read_verified_parquet_preview_page`) raises `422 DataIntegrityError` if any Parquet column is not `pl.String()`.
+- Existing `infrastructure/profiling.py` (`profile_canonical_structural`) rejects any schema whose `canonical_version != "canonical_v1"` or `nullability_policy != "all_nullable_string"`.
+- Separating `transformed_tabular_v1` preserves existing `canonical_v1` preview and profiling guarantees intact while allowing future `Part 3.3.4+` / `Phase 4` readers to opt into typed derived Parquet support explicitly.
+
+---
+
+## 5. Disposition Accounting, Lineage, Identity & Future Authorization
+
+- **Conservation (`TransformationDispositionSummary`)**: Enforces `input_row_count = retained_row_count + removed_row_count + quarantined_row_count`, with `quarantined_row_count == 0` in Part 3.3, `output_row_count == retained_row_count`, zero `removed_row_count` for non-dedup operations, no fabricated cell/row counts on `rename_columns`, and non-bool non-negative integer enforcement. Failed conversion runs emit `TransformationFailureEvidence` (`conversion_failure_count >= 1`, `affected_column_name`, zero published output).
+- **Lineage (`TransformationLineageContract`, `DuplicateSurvivorMapping`)**: Preserves original input ordinal mapping (`identity_ordinal_preserving` for non-removing ops, `explicit_survivor_map` / future `bounded_sidecar_artifact` without injecting hidden `__lh_` columns into artifacts). Foundation validation enforces count conservation, `0 <= survivor_input_ordinal < removed_input_ordinal < parent_row_count`, unique removed ordinals, non-overlap between removed and survivor ordinals, exact `len(mappings) == removed_row_count` for `explicit_survivor_map`, and (when `retained_input_ordinals` is supplied) strictly ascending order, full disjoint partition across `0..parent_row_count-1`, and survivor membership in retained ordinals. For multi-thousand-row `bounded_sidecar_artifact` deduplication, verifying full sidecar partition coverage and survivor membership across every chunk belongs to the `Part 3.3.3` execution verifier.
+- **Deterministic Identity & Privacy**: `TransformationConfiguration.canonical_bytes()` orders order-independent sets (`renames`, `replacements`, `columns`, `exact_markers`, `true_tokens`, `false_tokens`) while preserving exact strings. `TransformationExecutionIdentity` SHA-256 binds `dataset_id`, `input_artifact_id`, `input_artifact_sha256`, `input_representation_version`, `input_schema_fingerprint`, `configuration_fingerprint`, `operation_registry_version`, `engine_version`, `output_representation_version`, and `evidence_schema_version`. Ordinary error payloads omit raw configured values and paths (`test_privacy_boundaries_do_not_leak_sentinels`), while future persisted config columns remain subject to dataset ownership and deletion because configured literals may contain sensitive user strings.
+- **Future Authorization Binding (`TransformationAuthorizationBinding`)**: Binds exact input artifact, checksum, schema, configuration, versions, execution identity, and `explicit_confirmation=True`, failing closed via `assert_matches()` on stale input or configuration drift. Actual HMAC token issuance, replay consumption, and execution live in Part 3.3.4.
+
+---
+
+## 6. Verified Polars `2.2.0` Technical Feasibility Probe Results
+
+Executed directly against `backend/` production `polars 2.2.0` (isolated scratch script & automated assertions in `backend/tests/test_transformation_foundation_331.py`):
+
+| Probe | Target | Critical Observed Behavior in Polars `2.2.0` | Required Production Control (Enforced in Part 3.3.1 / 3.3.3) |
+|---|---|---|---|
+| **A** | `Int64` | `cast(pl.Int64, strict=True)` **accepts** `"000123" -> 123`, `"+001" -> 1`, `"-001" -> -1`, `"-0" -> 0`; rejects whitespace, `42.0`, `1e2`, `1,000`, Unicode digits `१२`, and out-of-range Int64 (`-9223372036854775809`, `9223372036854775808`). | Mandatory `validate_int64_literal` pre-cast check to protect leading-zero identifiers and `-0`. |
+| **B** | `Decimal` | Max precision is `38` (`39` raises `InvalidOperationError`). `cast(pl.Decimal(18, 2), strict=True)` **silently truncates** `"100.005" -> 100.00`, `"-100.005" -> -100.00`, `"100.000" -> 100.00`, **accepts** `"1e2"`, `".5"`, `"1."`, and normalizes `"-0.00"` sign to `0.00` (`is_signed() == False`). Rejects `NaN`, `Infinity`, commas, `$`, precision overflow. | Mandatory `validate_decimal_literal` pre-cast guard enforcing exact grammar, fractional length `<= scale`, and significant int digits `<= precision - scale`. |
+| **C** | `Boolean` | `cast(pl.Boolean, strict=True)` rejects all string literals (`"true"`, `"false"`, `"1"`, `"0"`); `replace_strict(map, return_dtype=pl.Boolean)` without default rejects any unmapped non-null value while keeping `None -> None`. | Use `validate_boolean_literal` + explicit non-overlapping `replace_strict` mapping in Part 3.3.3. |
+| **D** | `Date` | `str.to_date(..., strict=True, exact=True)` **accepts leading whitespace** (`" 2026-12-16" -> 2026-12-16`), while rejecting trailing whitespace (`"03/04/2026 "`), Excel serial `"45000"`, `2023-02-29`, `1900-02-29`, `0000-01-01`; `2024-02-29` & `2000-02-29` accepted. | Mandatory `validate_date_literal` pre-cast check rejecting leading/trailing whitespace & enforcing Gregorian validity. |
+| **E** | Missing markers | `pl.when(pl.col(c).is_in(markers)).then(None).otherwise(pl.col(c)).alias(c)` alters only exact matching markers (`.alias(c)` required because `.then(None)` defaults column name to `"literal"`). | Explicit `.alias(column)` and strict separation of `null`, `""`, whitespace, and configured markers. |
+| **F** | Whitespace | `FIXED_WHITESPACE_CHARACTERS` (`25` exact Unicode `White_Space` codepoints) and Polars `str.strip_chars(FIXED_WHITESPACE_CHARACTERS)` exclude `\u001c`–`\u001f`, `\u180e`, `\u200b`, and `\ufeff`, whereas Python `str.isspace()` returns `True` for `\u001c`–`\u001f`. | Never use Python `.strip()`/`.isspace()`; pin `FIXED_WHITESPACE_CHARACTERS` (`unicode_white_space_v1`) explicitly. |
+| **G** | Replacement | `pl.col(c).replace_strict({"A": "B", "B": "C"}, default=pl.col(c), return_dtype=pl.String)` executes simultaneously (`A->B`, `B->C`, `C->C`), preserving `None`, `""`, Unicode, and literal regex punctuation `".*+?"`. | Use single-call `replace_strict` on bounded pre-validated string maps. |
+| **H** | Duplicates | `df.unique(subset=..., keep="first", maintain_order=True)` across scanned Parquet batches preserves original order, treats `(None, "") != ("", None)`, `"001" != "1"`, `"10.00" != "10"`, and NFC vs NFD cleanly. | Retain first ordinal via `.with_row_index` and explicit join (`nulls_equal=True` in Part 3.3.3) for survivor mapping. |
+| **I/J** | Typed Parquet & scale | `String`, `Int64`, `Decimal(18, 2)`, `Boolean`, `Date` (with `None`s) round-trip with `equals(..., null_equal=True)`; `1,000` & `10,000` row dedup+Decimal Parquet writes complete in ~`10 ms` / ~`32 ms` (`3,942` B / `27,767` B); `canonical_v1` preview/profiling reject typed Parquet as expected. | Isolate derived outputs under `transformed_tabular_v1` in Part 3.3.4+. |
+
+---
+
+## 7. Future Production Integration Boundaries (Deferred to Part 3.3.2–3.3.4)
+
+- **18-step production execution contract**: Validate request/config -> verify input ownership/checksum/schema -> acquire explicit confirmation binding -> acquire `WorkspaceIngestionLock` -> revalidate identity & authorization -> run bounded supervised worker subprocess (`worker.py` / Job Object `KILL_ON_CLOSE`) -> validate disposition conservation & lineage -> stage & hash `transformed_tabular_v1` Parquet -> exclusive publish to `ArtifactCategory.PROCESSED_OUTPUT` (`outputs/<dataset_id>/<execution_id>/`) -> transactional SQLite commit + startup/crash reconciliation -> update dataset deletion discovery/order (`quality_assessment_records` / transformation executions / artifacts).
+- **Verification**: Covered by `backend/tests/test_transformation_foundation_331.py` (`Fixtures A–K`, adversarial validation, privacy & Polars probes), `test_foundation_package.py` static AST boundary checks, `uv run --locked ruff check .`, `ruff format --check .`, and strict `mypy`.
+
+---
+
+## 8. Part 3.3.1 Acceptance Reconciliation
+
+- **Criteria `1–24`**: `PASS` — Verified Git checkpoint (`b73306c`), Ponytail `SKILL.md`, Polars `2.2.0`, 7 confirmed product decisions, pure-domain isolation (`test_foundation_package.py`), deterministic 6-op registry (`TRANSFORMATION_OPERATION_REGISTRY`), strict single-op configs, exact column matching, schema collision checks, simultaneous rename, explicit `unicode_white_space_v1`, literal case-sensitive replacement, explicit missing markers, and separation from profiling observations.
+- **Criteria `25–30`**: `PASS` — Verified Int64 (`validate_int64_literal`) and Decimal (`validate_decimal_literal`) leading-zero protection (`"000123"`, `"+001"`, `"-001"`, `"000123.00"`, `"001.25"` rejected cleanly while `"0.25"`/`"0.00"` accepted), Int64/Decimal Polars probes (`38` precision ceiling, silent truncation probe), zero Float64 paths, and explicit non-overlapping Boolean tokens (`validate_boolean_literal`).
+- **Criteria `31–40`**: `PASS` — Verified explicit Date format + Gregorian validity + Polars leading-whitespace guard (`validate_date_literal`), null-aware full-row duplicate equality (`test_fixture_i_exact_duplicates_and_typed_parquet_compatibility`, `test_reproducible_polars_220_boundary_probes`), strict conservation & failure contracts (`TransformationDispositionSummary`, `TransformationFailureEvidence`), and strengthened `TransformationLineageContract` invariants.
+- **Criteria `41–54`**: `PASS` — Verified `256 KiB` / width / mapping bounds, deterministic canonical JSON & SHA-256 fingerprints, `TransformationExecutionIdentity`, stale-input/config `TransformationAuthorizationBinding`, typed Parquet `transformed_tabular_v1` round-trip (`String`, `Int64`, `Decimal`, `Boolean`, `Date`) and `canonical_v1` protection, reproducible fixtures/adversarial/privacy tests, and `uv lock --check` / `ruff` / `mypy` checks.
+- **Criterion `55` (Full backend regression)**: `PASS` within documented native Windows verification (`280` non-`os.link` tests passing in post-edit sandbox run + targeted `3` native Windows `os.link()` deletion tests passing outside sandbox -> `283` non-overlapping passes, `1` POSIX-only skip on `nt`).
+- **Criterion `56` (Language-server / Pyrefly diagnostics)**: `PASS` — `meta.pyrefly-1.2.0-win32-x64/bin/pyrefly.exe check` against `domain/transformations.py` and `test_transformation_foundation_331.py` (using `D:\Lighthouse\backend\.venv\Scripts\python.exe`) reported `INFO 0 errors (16 suppressed)`.
+- **Criteria `57–64`**: `PASS` — `lighthouse-lab` unmodified (`7` processing/decimal tests freshly re-verified + `44` historical baseline), authoritative docs & future boundaries recorded, staging manifest reviewed cleanly, zero new dependencies/migrations, zero unauthorized Git writes, and `Part 3.3.2`–`3.3.4` unimplemented.
