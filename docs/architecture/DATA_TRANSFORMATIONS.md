@@ -1,6 +1,9 @@
-# Lighthouse Safe Data Transformation Foundation (`Part 3.3.1`)
+# Lighthouse Safe Data Transformation Engine (`Parts 3.3.1`–`3.3.2`)
 
-> **Milestone Status:** `Part 3.3.1` (Safe Transformation Foundation — versioned 6-operation registry, pure domain configuration/schema/accounting/lineage/identity/authorization contracts, and Polars `2.2.0` feasibility probes) is COMPLETE — accepted with documented Windows development scope warnings. Production transformation execution (`Part 3.3.2`–`3.3.3`), HTTP APIs, persistent execution history, and derived artifact publication (`Part 3.3.4`), plus `Part 3.4` recommendations, remain **NOT IMPLEMENTED**.
+> **Milestone Status:**
+> - `Part 3.3.1` (Safe Transformation Foundation — versioned 6-operation registry, pure domain configuration/schema/accounting/lineage/identity/authorization contracts, and Polars `2.2.0` feasibility probes): **COMPLETE — accepted with documented Windows development scope warnings** (`4329d7cc8`).
+> - `Part 3.3.2` (Safe Column & Value Operations — deterministic internal Polars `2.2.0` execution in `infrastructure/transformations.py` for `rename_columns`, `trim_whitespace`, `replace_values`, and `normalize_missing_values`): **Part 3.3.2 COMPLETE — accepted with documented Windows development scope warnings** (`2/4` Part 3.3 internal substages accepted; `15/32` overall = `46.875%`).
+> - `Part 3.3.3` (`cast_column` and `remove_exact_duplicates` execution), `Part 3.3.4` (HTTP APIs, persistent execution history, worker isolation, and derived Parquet artifact publication), and `Part 3.4` recommendations remain **NOT IMPLEMENTED**.
 
 ---
 
@@ -117,3 +120,44 @@ Executed directly against `backend/` production `polars 2.2.0` (isolated scratch
 - **Criterion `55` (Full backend regression)**: `PASS` within documented native Windows verification (`280` non-`os.link` tests passing in post-edit sandbox run + targeted `3` native Windows `os.link()` deletion tests passing outside sandbox -> `283` non-overlapping passes, `1` POSIX-only skip on `nt`).
 - **Criterion `56` (Language-server / Pyrefly diagnostics)**: `PASS` — `meta.pyrefly-1.2.0-win32-x64/bin/pyrefly.exe check` against `domain/transformations.py` and `test_transformation_foundation_331.py` (using `D:\Lighthouse\backend\.venv\Scripts\python.exe`) reported `INFO 0 errors (16 suppressed)`.
 - **Criteria `57–64`**: `PASS` — `lighthouse-lab` unmodified (`7` processing/decimal tests freshly re-verified + `44` historical baseline), authoritative docs & future boundaries recorded, staging manifest reviewed cleanly, zero new dependencies/migrations, zero unauthorized Git writes, and `Part 3.3.2`–`3.3.4` unimplemented.
+
+---
+
+## 9. Safe Column & Value Execution (`Part 3.3.2`, `infrastructure/transformations.py`)
+
+### 9.1 Internal Execution Contract & Trust Boundary
+
+- **Entrypoint**: `execute_transformation(frame: pl.DataFrame, *, input_schema: TransformationSchema, configuration: TransformationConfiguration, input_identity: TransformationInputIdentity, authorization_binding: TransformationAuthorizationBinding, max_rows: int = 250_000, max_columns: int = 256, max_cells: int = 5_000_000, max_decoded_utf8_bytes: int = 134_217_728) -> TransformationExecutionResult`.
+- **Supported Operations (`Part 3.3.2`)**: `rename_columns`, `trim_whitespace`, `replace_values`, `normalize_missing_values`. Unsupported Part `3.3.3` operations (`cast_column`, `remove_exact_duplicates`) explicitly fail closed with `UnsupportedOperationError`.
+- **In-Memory Trust Boundary**: Verifies exact consistency across `input_identity`, `input_schema`, `configuration`, and `authorization_binding` plus `explicit_confirmation=True`, returning `trust_boundary = "in_memory_identity_consistency_only"` (full SHA-256 verification of persisted Parquet artifacts and single-use consumption remain `Part 3.3.4`).
+
+### 9.2 Preservation, Positional Addressing & Safety Mechanics
+
+1. **Physical Input & Output Schema Parity**: Validates exact frame height/width, UTF-8 byte caps, duplicate frame column headers, positional name parity, and exact Polars `DataType` equality (`String`, `Int64`, `Decimal(precision, scale)`, `Boolean`, `Date`) against both `input_schema` and `validate_and_predict_output_schema(...)`.
+2. **Positional `pl.nth(col.position)` Projection**: Every execution selects columns strictly by positional index via single-pass `frame.select(exprs)`, eliminating Polars wildcard (`"*"`) ambiguity on literal column names and keeping untouched columns and row order intact without mutating the input `pl.DataFrame`.
+3. **Replacement-Expansion Preflight Check**: Before materializing `replace_values`, aggregates matched target-key counts via filtered `group_by` and checks projected total UTF-8 output bytes against `max_decoded_utf8_bytes` (`128 MiB` default), rejecting over-limit expansions with `PayloadTooLargeError`.
+4. **Vectorized Null-Aware Accounting**: Uses Polars `.ne_missing(...)` across altered target positions (`any_horizontal` for distinct `affected_row_count`, integer sum for `changed_cell_count`); keeps `changed_cell_count = None` and `affected_row_count = None` for schema-only `rename_columns`.
+5. **Typed `String` Empty/Null Safety**: `normalize_missing_values` emits explicit `pl.lit(None, dtype=pl.String).alias(col.name)` and evaluates `normalize_whitespace_only` strictly over `FIXED_WHITESPACE_CHARACTERS` with `len_bytes() > 0` so empty strings (`""`) are never treated as whitespace-only.
+
+### 9.3 Bounded Resource Probe Observations (`polars 2.2.0` on Windows)
+
+Measured sequentially in-process (`backend` isolated Python environment, synthetic in-memory frames, no temporary disk writes):
+
+| Workload | Rows | Cols | Cells | In Bytes | Out Bytes | Changed Cells | Affected Rows | Time (`ms`) | Peak RSS (`MiB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `small_10x4_trim` | 10 | 4 | 40 | 254 | 234 | 10 | 10 | 173.72 | 49.46 |
+| `10k_rows_trim` | 10,000 | 4 | 40,000 | 327,000 | 307,000 | 5,000 | 5,000 | 1.84 | 52.19 |
+| `10k_rows_trim_overlap_2cols` | 10,000 | 4 | 40,000 | 327,000 | 302,000 | 7,500 | 5,000 | 4.41 | 52.75 |
+| `10k_rows_replace` | 10,000 | 4 | 40,000 | 327,000 | 357,000 | 5,000 | 5,000 | 133.76 | 60.06 |
+| `10k_rows_normalize_missing` | 10,000 | 4 | 40,000 | 327,000 | 321,000 | 4,000 | 4,000 | 10.27 | 60.41 |
+| `100k_rows_trim` | 100,000 | 4 | 400,000 | 3,270,000 | 3,070,000 | 50,000 | 50,000 | 8.57 | 80.09 |
+| `100k_rows_trim_overlap_2cols` | 100,000 | 4 | 400,000 | 3,270,000 | 3,020,000 | 75,000 | 50,000 | 8.41 | 80.09 |
+| `100k_rows_replace` | 100,000 | 4 | 400,000 | 3,270,000 | 3,570,000 | 50,000 | 50,000 | 23.04 | 87.12 |
+| `100k_rows_normalize_missing` | 100,000 | 4 | 400,000 | 3,270,000 | 3,210,000 | 40,000 | 40,000 | 6.88 | 87.16 |
+| `wide_256x100_trim_16cols` | 100 | 256 | 25,600 | 75,840 | 74,240 | 800 | 50 | 104.80 | 88.61 |
+| `wide_256x100_rename_all` | 100 | 256 | 25,600 | 75,840 | 75,840 | `None` | `None` | 142.88 | 88.73 |
+| `expansion_pass_near_cap` | 100 | 1 | 100 | 100 | 1,000 | 100 | 100 | 3.66 | 88.85 |
+| `expansion_reject_above_cap` | 100 | 1 | 100 | 100 | rejected | — | — | 1.62 | 88.85 |
+
+- **Focused Part `3.3.2` Verification**: `57` focused tests (`12` new Part `3.3.2` tests + `42` Part `3.3.1` tests + `3` architecture import-boundary tests in `test_foundation_package.py`) pass with `0` Ruff errors, `0` formatting issues, `0` Mypy issues (`57` source files), and `0` Pyrefly errors (`1` suppressed) on Part `3.3.2` files.
+- **Boundary to `Part 3.3.3` & `Part 3.3.4`**: Strict pre-cast validation/casting (`Int64`, `Decimal`, `Boolean`, `Date`) and `remove_exact_duplicates` belong strictly to `Part 3.3.3`; worker subprocess orchestration, SQLite execution records, atomic `ArtifactCategory.PROCESSED_OUTPUT` publishing, and FastAPI routes belong to `Part 3.3.4`.
