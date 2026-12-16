@@ -14,11 +14,10 @@
 
 **Please do NOT report security vulnerabilities, exploit payloads, or data-destruction bugs in public GitHub issues, discussions, or pull requests.**
 
-### Intended Reporting Channel
+### Private Reporting Channel
 
-- **GitHub Private Vulnerability Reporting:** Use the repository's **Security** -> **Advisories** -> **Report a vulnerability** form (`https://github.com/Rajendra-Patil-0017/Lighthouse/security/advisories/new`) to submit details privately.
-
-> **Maintainer Verification Note:** Whether GitHub Private Vulnerability Reporting is enabled in the live repository settings has **not been verified from local repository state**. Maintainer confirmation is required to verify or enable **Private Vulnerability Reporting** in GitHub repository settings (or publish a dedicated security contact) before accepting external advisories. If the **Report a vulnerability** button is unavailable on GitHub, **do not post vulnerability details publicly**—open a minimal non-sensitive issue asking the maintainer to enable Private Vulnerability Reporting first.
+- Submit vulnerability reports privately via [GitHub Private Vulnerability Reporting](https://github.com/Rajendra-Patil-0017/Lighthouse/security/advisories/new) (**Security** -> **Advisories** -> **Report a vulnerability** on `https://github.com/Rajendra-Patil-0017/Lighthouse`).
+- If you cannot access GitHub Advisories for any reason, open a minimal non-sensitive issue asking how to establish a private channel without sharing vulnerability details publicly.
 
 ### What to Include in a Report
 
