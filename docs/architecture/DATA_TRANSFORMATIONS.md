@@ -1,9 +1,10 @@
-# Lighthouse Safe Data Transformation Engine (`Parts 3.3.1`–`3.3.2`)
+# Lighthouse Safe Data Transformation Engine (`Parts 3.3.1`–`3.3.3`)
 
 > **Milestone Status:**
 > - `Part 3.3.1` (Safe Transformation Foundation — versioned 6-operation registry, pure domain configuration/schema/accounting/lineage/identity/authorization contracts, and Polars `2.2.0` feasibility probes): **COMPLETE — accepted with documented Windows development scope warnings** (`4329d7cc8`).
-> - `Part 3.3.2` (Safe Column & Value Operations — deterministic internal Polars `2.2.0` execution in `infrastructure/transformations.py` for `rename_columns`, `trim_whitespace`, `replace_values`, and `normalize_missing_values`): **Part 3.3.2 COMPLETE — accepted with documented Windows development scope warnings** (`2/4` Part 3.3 internal substages accepted; `15/32` overall = `46.875%`).
-> - `Part 3.3.3` (`cast_column` and `remove_exact_duplicates` execution), `Part 3.3.4` (HTTP APIs, persistent execution history, worker isolation, and derived Parquet artifact publication), and `Part 3.4` recommendations remain **NOT IMPLEMENTED**.
+> - `Part 3.3.2` (Safe Column & Value Operations — deterministic internal Polars `2.2.0` execution in `infrastructure/transformations.py` for `rename_columns`, `trim_whitespace`, `replace_values`, and `normalize_missing_values`): **Part 3.3.2 COMPLETE — accepted with documented Windows development scope warnings** (`8c09670`).
+> - `Part 3.3.3` (Exact Type Conversions, Duplicate Removal & Complete Record Accounting — `cast_column` and `remove_exact_duplicates` internal execution plus `DuplicateLineageEvidence` & `verify_duplicate_lineage_evidence`): **Part 3.3.3 COMPLETE — accepted with documented Windows development scope warnings** (`3/4` Part 3.3 internal substages accepted; `15/32` overall = `46.875%` preserved).
+> - `Part 3.3.4` (HTTP APIs, persistent execution history, worker isolation, and derived Parquet artifact publication) and `Part 3.4` recommendations remain **NOT IMPLEMENTED**.
 
 ---
 
@@ -160,4 +161,51 @@ Measured sequentially in-process (`backend` isolated Python environment, synthet
 | `expansion_reject_above_cap` | 100 | 1 | 100 | 100 | rejected | — | — | 1.62 | 88.85 |
 
 - **Focused Part `3.3.2` Verification**: `57` focused tests (`12` new Part `3.3.2` tests + `42` Part `3.3.1` tests + `3` architecture import-boundary tests in `test_foundation_package.py`) pass with `0` Ruff errors, `0` formatting issues, `0` Mypy issues (`57` source files), and `0` Pyrefly errors (`1` suppressed) on Part `3.3.2` files.
-- **Boundary to `Part 3.3.3` & `Part 3.3.4`**: Strict pre-cast validation/casting (`Int64`, `Decimal`, `Boolean`, `Date`) and `remove_exact_duplicates` belong strictly to `Part 3.3.3`; worker subprocess orchestration, SQLite execution records, atomic `ArtifactCategory.PROCESSED_OUTPUT` publishing, and FastAPI routes belong to `Part 3.3.4`.
+- **Boundary to `Part 3.3.4`**: Strict pre-cast validation/casting (`Int64`, `Decimal`, `Boolean`, `Date`) and `remove_exact_duplicates` are implemented internally in `Part 3.3.3` (Section 10 below); worker subprocess orchestration, SQLite execution records, atomic `ArtifactCategory.PROCESSED_OUTPUT` publishing, and FastAPI routes belong to `Part 3.3.4`.
+
+---
+
+## 10. Exact Type Conversions, Duplicate Removal & Complete Record Lineage (`Part 3.3.3`)
+
+### 10.1 Strict `cast_column` Conversion Policies & Numerical Guarantees
+
+All-or-nothing validation runs across every non-null cell via `_execute_cast_column()` before constructing any converted output column; failures route the first violating value through domain validators (`validate_int64_literal`, `validate_decimal_literal`, `validate_boolean_literal`, `validate_date_literal`), attach `TransformationFailureEvidence` failure reason/count cleanly (without leaking raw values or secret headers), and raise `DataIntegrityError` with caller input untouched:
+
+1. **Int64**: Strictly enforces ASCII `^[+-]?[0-9]+\z`, multi-digit leading-zero protection (`"000123"`, `"+001"`, `"-001"`, `"00"`), exact 19-digit signed bounds (`-(2**63)` to `(2**63)-1`), and `allow_plus_sign` / `allow_negative_zero` options; rejects whitespace, Unicode digits (`"१२"`), scientific notation, and fractional values with zero `Float64` intermediate casts.
+2. **Decimal (`1 <= precision <= 38`, `0 <= scale <= precision`)**: Strictly enforces ASCII `^[+-]?[0-9]+(?:\.[0-9]+)?\z`, leading-zero integer protection (`"000123.00"`, `"00.50"`), exact fractional digit count `<= scale` (preventing Polars native silent scale truncation on `"100.005"` / `"100.000"` at scale `2`), and significant integer digits `<= precision - scale` (supporting `precision == scale` such as `Decimal(4, 4)` `"0.1234"` and `Decimal(38, 38)` `"0." + "9"*38`, as well as 38-digit `Decimal(38, 0)` verified under `decimal.Context(prec=60)`). Negative zero (`"-0.00"`) normalizes lexically to non-negative zero sign (`Decimal('0.00')`) upon cast.
+3. **Boolean**: Exact case-sensitive membership in pre-validated non-overlapping `true_tokens` / `false_tokens`; zero implicit truthiness, trimming, or lowercasing.
+4. **Date (`YYYY-MM-DD`, `DD/MM/YYYY`, `MM/DD/YYYY`)**: Enforces strict ASCII digits/separators without whitespace alongside `str.to_date(..., strict=False, exact=True)` AND `(parsed.dt.year() >= 1) & (parsed.dt.year() <= 9999)` (explicitly guarding against Polars `2.2.0` accepting year `"0000"`, which crashes `datetime.date` extraction).
+5. **Conversion Accounting**: Unchanged nulls remain `null` and do NOT count toward `changed_cell_count` or `affected_row_count` (`changed_cell_count = affected_row_count = non_null_count`), while `changed_column_count = 1` records the column physical/logical type change (`canonical_v1` -> `transformed_tabular_v1`). Null positions before and after casting are asserted identical.
+
+### 10.2 Exact Duplicate Removal & Complete Survivor Lineage
+
+- **Full-Row Exact First-Occurrence Semantics (`_execute_remove_exact_duplicates`)**: Preserves original column names (including wildcard `"*"` and internal-like headers via temporary internal aliases `__c0..__c{W-1}`), original row order, and exact physical types (`String`, `Int64`, `Decimal`, `Boolean`, `Date`) with `nulls_equal=True` across all columns, producing clean output frames with zero hidden provenance columns.
+- **Bounded Hybrid Lineage Evidence (`DuplicateLineageEvidence` + `verify_duplicate_lineage_evidence`)**:
+  - For inputs `<= max_inline_lineage_rows` (`4,096` default): emits `lineage_strategy = "explicit_survivor_map"` with full `DuplicateSurvivorMapping` pairs and `retained_input_ordinals`.
+  - For larger inputs (`> 4,096` rows): emits `lineage_strategy = "bounded_sidecar_artifact"` backed by complete Arrow-native `DuplicateLineageEvidence(retained_ordinals: pl.Series, removed_to_survivor: pl.DataFrame)` bounded by `max_lineage_bytes` (`16 MiB` default, failing closed via `PayloadTooLargeError` instead of ever dropping mappings).
+  - `verify_duplicate_lineage_evidence()` enforces non-hash full-row multi-column `.eq_missing()` equality for **every** removed row against its survivor, exact single-representative uniqueness per equality group (`output_frame.n_unique() == output_frame.height`), strict ascending order on `retained_ordinals`, `0 <= survivor < removed`, disjointness, and complete partition over `0..N-1` alongside `TransformationDispositionSummary` (`input == retained + removed`, `quarantined = 0`, `affected_row_count = removed_row_count`).
+
+### 10.3 Bounded Part `3.3.3` Resource Probes (`polars 2.2.0` on Windows)
+
+Measured sequentially in-process (`probe_333_resources.py`, synthetic in-memory frames, no temporary disk writes):
+
+| Workload | In Rows | Out Rows | Cols | Removed | Changed Cells | Strategy | Evidence (`B`) | Time (`ms`) | Peak RSS (`MiB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| `10k_cast_int64` | 10,000 | 10,000 | 4 | 0 | 10,000 | `identity_ordinal_preserving` | 0 | 6.11 | 54.48 |
+| `10k_cast_decimal` | 10,000 | 10,000 | 4 | 0 | 10,000 | `identity_ordinal_preserving` | 0 | 3.23 | 56.49 |
+| `10k_cast_boolean` | 10,000 | 10,000 | 4 | 0 | 10,000 | `identity_ordinal_preserving` | 0 | 1.62 | 56.89 |
+| `10k_cast_date` | 10,000 | 10,000 | 4 | 0 | 10,000 | `identity_ordinal_preserving` | 0 | 3.64 | 57.33 |
+| `10k_dedup_high_card` | 10,000 | 9,000 | 4 | 1,000 | — | `bounded_sidecar_artifact` | 88,000 | 7.07 | 64.93 |
+| `10k_dedup_highly_dup` | 10,000 | 100 | 4 | 9,900 | — | `bounded_sidecar_artifact` | 159,200 | 3.37 | 66.66 |
+| `100k_cast_int64` | 100,000 | 100,000 | 4 | 0 | 100,000 | `identity_ordinal_preserving` | 0 | 14.50 | 90.78 |
+| `100k_cast_decimal` | 100,000 | 100,000 | 4 | 0 | 100,000 | `identity_ordinal_preserving` | 0 | 12.27 | 90.78 |
+| `100k_cast_boolean` | 100,000 | 100,000 | 4 | 0 | 100,000 | `identity_ordinal_preserving` | 0 | 3.10 | 90.89 |
+| `100k_cast_date` | 100,000 | 100,000 | 4 | 0 | 100,000 | `identity_ordinal_preserving` | 0 | 9.79 | 91.34 |
+| `100k_dedup_high_card` | 100,000 | 90,000 | 4 | 10,000 | — | `bounded_sidecar_artifact` | 880,000 | 34.76 | 144.59 |
+| `100k_dedup_highly_dup` | 100,000 | 100 | 4 | 99,900 | — | `bounded_sidecar_artifact` | 1,599,200 | 13.53 | 159.26 |
+| `wide_256x200_dedup` | 200 | 100 | 256 | 100 | — | `explicit_survivor_map` | 2,400 | 80.81 | 163.12 |
+| `wide_256x200_cast_int64` | 200 | 200 | 256 | 0 | 200 | `identity_ordinal_preserving` | 0 | 66.51 | 163.49 |
+
+### 10.4 Remaining `Part 3.3.4` Production Integration Boundaries
+
+- Subprocess worker orchestration, persistent SQLite transformation execution records, immutable derived Parquet output publication under `ArtifactCategory.PROCESSED_OUTPUT`, Level 2 input SHA-256 verification, single-use authorization consumption, sidecar lineage file publication, dataset deletion discovery updates, and FastAPI HTTP routes belong strictly to **`Part 3.3.4`**.

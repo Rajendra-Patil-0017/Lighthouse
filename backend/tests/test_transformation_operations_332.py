@@ -549,9 +549,9 @@ def test_fixture_j_no_change_and_fixture_k_empty_and_fixture_l_failure_preservat
     assert empty_norm.transformed_frame.schema == {"A": pl.String(), "B": pl.String()}
     assert empty_norm.disposition_summary.changed_cell_count == 0
 
-    # Fixture L: Failure preserves caller DataFrame unchanged.
+    # Fixture L: Failure preserves caller DataFrame unchanged (invalid cast input).
     snapshot_before = df.clone()
-    with pytest.raises(UnsupportedOperationError):
+    with pytest.raises(DataIntegrityError):
         _run_op(
             df,
             cols,
@@ -687,20 +687,6 @@ def test_adversarial_rejection_schema_mismatches_and_preflight_bounds() -> None:
         {"A": pl.Series(["x"], dtype=pl.String), "B": pl.Series(["y"], dtype=pl.String)}
     )
     cols = (_col("A", 0), _col("B", 1))
-
-    # Part 3.3.3 operations rejected cleanly.
-    with pytest.raises(UnsupportedOperationError):
-        _run_op(
-            df,
-            cols,
-            {"operation": "cast_column", "parameters": {"column": "A", "target_type": "Int64"}},
-        )
-    with pytest.raises(UnsupportedOperationError):
-        _run_op(
-            df,
-            cols,
-            {"operation": "remove_exact_duplicates", "parameters": {}},
-        )
 
     # Column-order mismatch between DataFrame and TransformationSchema.
     df_swapped = pl.DataFrame(

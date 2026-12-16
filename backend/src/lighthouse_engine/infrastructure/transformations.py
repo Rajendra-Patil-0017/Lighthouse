@@ -1,4 +1,4 @@
-"""Internal Polars execution engine for Part 3.3.2 safe column and value operations."""
+"""Internal Polars execution engine for Part 3.3.2–3.3.3 safe transformations."""
 
 from __future__ import annotations
 
@@ -9,7 +9,16 @@ import polars as pl
 
 from lighthouse_engine.domain.profiling import FIXED_WHITESPACE_CHARACTERS
 from lighthouse_engine.domain.transformations import (
+    SUPPORTED_DATE_MAX_YEAR,
+    SUPPORTED_DATE_MIN_YEAR,
+    CastColumnParameters,
+    CastTargetType,
+    DuplicateComparisonMode,
+    DuplicateRetentionPolicy,
+    DuplicateSurvivorMapping,
+    ExplicitDateFormat,
     NormalizeMissingValuesParameters,
+    RemoveExactDuplicatesParameters,
     RenameColumnsParameters,
     ReplaceValuesParameters,
     TransformationAuthorizationBinding,
@@ -17,6 +26,8 @@ from lighthouse_engine.domain.transformations import (
     TransformationConfiguration,
     TransformationDispositionSummary,
     TransformationExecutionIdentity,
+    TransformationFailureEvidence,
+    TransformationFailureReason,
     TransformationInputIdentity,
     TransformationLineageContract,
     TransformationLogicalType,
@@ -25,6 +36,10 @@ from lighthouse_engine.domain.transformations import (
     TrimWhitespaceMode,
     TrimWhitespaceParameters,
     validate_and_predict_output_schema,
+    validate_boolean_literal,
+    validate_date_literal,
+    validate_decimal_literal,
+    validate_int64_literal,
 )
 from lighthouse_engine.errors import (
     DataIntegrityError,
@@ -38,20 +53,49 @@ DEFAULT_MAX_ROWS = 250_000
 DEFAULT_MAX_COLUMNS = 256
 DEFAULT_MAX_CELLS = 5_000_000
 DEFAULT_MAX_DECODED_UTF8_BYTES = 134_217_728
+DEFAULT_MAX_INLINE_LINEAGE_ROWS = 4_096
+DEFAULT_MAX_LINEAGE_BYTES = 16_777_216
 
-_PART_332_SUPPORTED_OPERATIONS = frozenset(
+_INT64_CAST_ASCII_REGEX = r"^[+-]?[0-9]+\z"
+_DECIMAL_CAST_ASCII_REGEX = r"^[+-]?[0-9]+(?:\.[0-9]+)?\z"
+_ISO_DATE_ASCII_REGEX = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\z"
+_SLASH_DATE_ASCII_REGEX = r"^[0-9]{2}/[0-9]{2}/[0-9]{4}\z"
+
+_SUPPORTED_OPERATIONS = frozenset(
     {
         TransformationOperationId.RENAME_COLUMNS,
         TransformationOperationId.TRIM_WHITESPACE,
         TransformationOperationId.REPLACE_VALUES,
         TransformationOperationId.NORMALIZE_MISSING_VALUES,
+        TransformationOperationId.CAST_COLUMN,
+        TransformationOperationId.REMOVE_EXACT_DUPLICATES,
     }
 )
 
 
 @dataclass(frozen=True, slots=True)
+class DuplicateLineageEvidence:
+    """Compact Arrow-backed complete ordinal lineage for exact duplicate removal."""
+
+    retained_ordinals: pl.Series
+    removed_to_survivor: pl.DataFrame
+    estimated_bytes: int
+    is_inline: bool
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, DuplicateLineageEvidence):
+            return NotImplemented
+        return (
+            self.estimated_bytes == other.estimated_bytes
+            and self.is_inline == other.is_inline
+            and self.retained_ordinals.equals(other.retained_ordinals, null_equal=True)
+            and self.removed_to_survivor.equals(other.removed_to_survivor, null_equal=True)
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class TransformationExecutionResult:
-    """Cohesive output of one standalone Part 3.3.2 internal transformation."""
+    """Cohesive output of one standalone Part 3.3.2–3.3.3 internal transformation."""
 
     transformed_frame: pl.DataFrame
     output_schema: TransformationSchema
@@ -60,6 +104,7 @@ class TransformationExecutionResult:
     execution_identity: TransformationExecutionIdentity
     # Domain binding checks in-memory identity consistency; signed auth & L2 I/O are Part 3.3.4.
     trust_boundary: str = "in_memory_identity_consistency_only"
+    duplicate_lineage_evidence: DuplicateLineageEvidence | None = None
 
 
 def _expected_polars_dtype(col_type: TransformationColumnType) -> pl.DataType:
@@ -163,6 +208,31 @@ def _check_replacement_expansion_preflight(
     if current_bytes + net_expansion > max_decoded_utf8_bytes:
         raise PayloadTooLargeError(
             "Projected value replacement output exceeds logical UTF-8 byte limit.",
+            context={"max_decoded_utf8_bytes": max_decoded_utf8_bytes},
+        )
+
+
+def _check_string_byte_budget(
+    frame: pl.DataFrame,
+    input_schema: TransformationSchema,
+    *,
+    max_decoded_utf8_bytes: int,
+) -> None:
+    """Bound total logical UTF-8 bytes across String columns before heavy operations."""
+    if frame.height == 0:
+        return
+    string_positions = [
+        col.position
+        for col in input_schema.columns
+        if col.column_type.logical_type == TransformationLogicalType.STRING
+    ]
+    if not string_positions:
+        return
+    total_exprs = [pl.nth(pos).str.len_bytes().sum().fill_null(0) for pos in string_positions]
+    total_bytes = sum(int(val) for val in frame.select(total_exprs).row(0))
+    if total_bytes > max_decoded_utf8_bytes:
+        raise PayloadTooLargeError(
+            "Input String columns exceed configured decoded UTF-8 byte limit.",
             context={"max_decoded_utf8_bytes": max_decoded_utf8_bytes},
         )
 
@@ -307,6 +377,378 @@ def _execute_normalize_missing_values(
     return frame.select(exprs), [target_col.position]
 
 
+def _raise_cast_failure(
+    frame: pl.DataFrame,
+    *,
+    col_pos: int,
+    invalid_mask: pl.Expr,
+    params: CastColumnParameters,
+) -> None:
+    """Classify failure reason with domain validators and raise sanitized DataIntegrityError."""
+    bad_rows = frame.filter(invalid_mask).select(pl.nth(col_pos).alias("_bad"))
+    failure_count = bad_rows.height
+    if failure_count < 1:
+        raise DataIntegrityError("Unexpected empty cast failure set.")
+    first_bad = bad_rows.row(0)[0]
+    raw_val = first_bad if isinstance(first_bad, str) or first_bad is None else str(first_bad)
+
+    reason: TransformationFailureReason | None = None
+    if params.target_type == CastTargetType.INT64:
+        reason = validate_int64_literal(
+            raw_val,
+            allow_plus_sign=params.allow_plus_sign,
+            allow_negative_zero=params.allow_negative_zero,
+        )
+    elif params.target_type == CastTargetType.DECIMAL:
+        assert params.precision is not None and params.scale is not None
+        reason = validate_decimal_literal(raw_val, precision=params.precision, scale=params.scale)
+    elif params.target_type == CastTargetType.BOOLEAN:
+        reason = validate_boolean_literal(
+            raw_val,
+            true_tokens=frozenset(params.true_tokens or ()),
+            false_tokens=frozenset(params.false_tokens or ()),
+        )
+    else:
+        assert params.date_format is not None
+        reason = validate_date_literal(raw_val, date_format=params.date_format)
+
+    if reason is None:
+        raise DataIntegrityError("Cast pre-validation disagreed with domain literal validator.")
+
+    evidence = TransformationFailureEvidence(
+        operation=TransformationOperationId.CAST_COLUMN,
+        failure_reason=reason,
+        conversion_failure_count=failure_count,
+        affected_column_name=params.column,
+    )
+    raise DataIntegrityError(
+        "Strict column type conversion failed all-or-nothing validation.",
+        context={
+            "operation": str(evidence.operation),
+            "reason": str(evidence.failure_reason),
+            "failure_count": evidence.conversion_failure_count,
+            "position": col_pos,
+        },
+    )
+
+
+def _execute_cast_column(
+    frame: pl.DataFrame,
+    input_schema: TransformationSchema,
+    params: CastColumnParameters,
+) -> tuple[pl.DataFrame, list[int], int]:
+    """Validate every non-null cell strictly before casting target column."""
+    target_col = input_schema.column_by_name(params.column)
+    if target_col is None:
+        raise InvalidInputError("Unknown target column in cast_column.")
+    pos = target_col.position
+    base = pl.nth(pos)
+
+    if params.target_type == CastTargetType.INT64:
+        digits = base.str.strip_chars_start("+-")
+        dlen = digits.str.len_bytes()
+        max_abs = (
+            pl.when(base.str.starts_with("-"))
+            .then(pl.lit("9223372036854775808"))
+            .otherwise(pl.lit("9223372036854775807"))
+        )
+        valid = (
+            base.str.contains(_INT64_CAST_ASCII_REGEX)
+            & (~((dlen > 1) & digits.str.starts_with("0")))
+            & ((dlen < 19) | ((dlen == 19) & (digits <= max_abs)))
+        )
+        if not params.allow_plus_sign:
+            valid = valid & (~base.str.starts_with("+"))
+        if not params.allow_negative_zero:
+            valid = valid & (base != "-0")
+        cast_expr = (
+            pl.when(base.is_null())
+            .then(pl.lit(None, dtype=pl.Int64))
+            .otherwise(base.cast(pl.Int64, strict=True))
+        )
+    elif params.target_type == CastTargetType.DECIMAL:
+        assert params.precision is not None and params.scale is not None
+        unsigned = base.str.strip_chars_start("+-")
+        parts = unsigned.str.split_exact(".", 1)
+        int_digits = parts.struct.field("field_0")
+        frac_digits = parts.struct.field("field_1").fill_null("")
+        max_int_digits = params.precision - params.scale
+        valid = (
+            base.str.contains(_DECIMAL_CAST_ASCII_REGEX)
+            & (~((int_digits.str.len_bytes() > 1) & int_digits.str.starts_with("0")))
+            & (frac_digits.str.len_bytes() <= params.scale)
+            & (int_digits.str.strip_chars_start("0").str.len_bytes() <= max_int_digits)
+        )
+        target_dtype = pl.Decimal(params.precision, params.scale)
+        cast_expr = (
+            pl.when(base.is_null())
+            .then(pl.lit(None, dtype=target_dtype))
+            .otherwise(base.cast(target_dtype, strict=True))
+        )
+    elif params.target_type == CastTargetType.BOOLEAN:
+        t_list = list(params.true_tokens or ())
+        f_list = list(params.false_tokens or ())
+        is_true = base.is_in(t_list).fill_null(False)
+        is_false = base.is_in(f_list).fill_null(False)
+        valid = is_true | is_false
+        cast_expr = (
+            pl.when(base.is_null())
+            .then(pl.lit(None, dtype=pl.Boolean))
+            .when(is_true)
+            .then(pl.lit(True, dtype=pl.Boolean))
+            .otherwise(pl.lit(False, dtype=pl.Boolean))
+        )
+    else:
+        assert params.date_format is not None
+        if params.date_format == ExplicitDateFormat.ISO_YYYY_MM_DD:
+            ascii_re, strptime_fmt = _ISO_DATE_ASCII_REGEX, "%Y-%m-%d"
+        elif params.date_format == ExplicitDateFormat.DMY_SLASH:
+            ascii_re, strptime_fmt = _SLASH_DATE_ASCII_REGEX, "%d/%m/%Y"
+        else:
+            ascii_re, strptime_fmt = _SLASH_DATE_ASCII_REGEX, "%m/%d/%Y"
+        parsed_date = base.str.to_date(strptime_fmt, strict=False, exact=True)
+        valid = (
+            base.str.contains(ascii_re)
+            & parsed_date.is_not_null()
+            & (parsed_date.dt.year() >= SUPPORTED_DATE_MIN_YEAR)
+            & (parsed_date.dt.year() <= SUPPORTED_DATE_MAX_YEAR)
+        )
+        cast_expr = pl.when(base.is_null()).then(pl.lit(None, dtype=pl.Date)).otherwise(parsed_date)
+
+    if frame.height > 0:
+        invalid_mask = base.is_not_null() & (~valid.fill_null(False))
+        if bool(frame.select(invalid_mask.any()).item()):
+            _raise_cast_failure(frame, col_pos=pos, invalid_mask=invalid_mask, params=params)
+
+    exprs = [
+        cast_expr.alias(col.name) if col.position == pos else pl.nth(col.position).alias(col.name)
+        for col in input_schema.columns
+    ]
+    out_frame = frame.select(exprs)
+    # Nulls remain unchanged; only converted non-null values count as changed cells.
+    changed_non_null = int(frame.select(base.is_not_null().sum()).item()) if frame.height > 0 else 0
+    return out_frame, [pos], changed_non_null
+
+
+def _as_int(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise DataIntegrityError("Expected integer ordinal bound.")
+    return value
+
+
+def verify_duplicate_lineage_evidence(
+    input_frame: pl.DataFrame,
+    output_frame: pl.DataFrame,
+    lineage_contract: TransformationLineageContract,
+    evidence: DuplicateLineageEvidence,
+) -> None:
+    """Verify complete non-hash multi-column equality, disjointness, order, and partition."""
+    n_in = input_frame.height
+    if lineage_contract.parent_row_count != n_in:
+        raise DataIntegrityError("Lineage parent_row_count disagrees with input height.")
+    if lineage_contract.retained_row_count != output_frame.height:
+        raise DataIntegrityError("Lineage retained_row_count disagrees with output height.")
+    if lineage_contract.retained_row_count + lineage_contract.removed_row_count != n_in:
+        raise DataIntegrityError("Duplicate lineage counts violate record conservation.")
+
+    ret = evidence.retained_ordinals
+    rem_df = evidence.removed_to_survivor
+    if (
+        ret.dtype != pl.Int64
+        or ret.null_count() != 0
+        or ret.len() != lineage_contract.retained_row_count
+    ):
+        raise DataIntegrityError("retained_ordinals violates dtype, nullability, or length.")
+    if list(rem_df.columns) != ["removed_input_ordinal", "survivor_input_ordinal"]:
+        raise DataIntegrityError("removed_to_survivor schema mismatch.")
+    if (
+        rem_df.schema["removed_input_ordinal"] != pl.Int64
+        or rem_df.schema["survivor_input_ordinal"] != pl.Int64
+        or rem_df.height != lineage_contract.removed_row_count
+    ):
+        raise DataIntegrityError("removed_to_survivor dtype or row count mismatch.")
+
+    if ret.len() > 0:
+        if _as_int(ret.min()) < 0 or _as_int(ret.max()) >= n_in:
+            raise DataIntegrityError("Retained ordinal is outside input row bounds.")
+        if ret.len() > 1 and not (ret.diff().drop_nulls() > 0).all():
+            raise DataIntegrityError("Retained ordinals must be strictly ascending.")
+
+    if rem_df.height > 0:
+        rem_ords = rem_df["removed_input_ordinal"]
+        surv_ords = rem_df["survivor_input_ordinal"]
+        if rem_ords.null_count() != 0 or surv_ords.null_count() != 0:
+            raise DataIntegrityError("Duplicate lineage mapping contains nulls.")
+        if rem_ords.n_unique() != rem_df.height:
+            raise DataIntegrityError("Duplicate removed_input_ordinal in lineage evidence.")
+        if _as_int(rem_ords.min()) < 0 or _as_int(rem_ords.max()) >= n_in:
+            raise DataIntegrityError("Removed ordinal is outside input row bounds.")
+        if _as_int(surv_ords.min()) < 0 or not (surv_ords < rem_ords).all():
+            raise DataIntegrityError("Survivor ordinal must precede removed ordinal (>= 0).")
+        ret_list = ret.implode()
+        if rem_ords.is_in(ret_list).any():
+            raise DataIntegrityError("Retained and removed ordinal sets overlap.")
+        if not surv_ords.is_in(ret_list).all():
+            raise DataIntegrityError("Every survivor ordinal must belong to retained ordinals.")
+
+        # Non-hash full-row exactness proof across all columns and every removed row.
+        for col_pos in range(input_frame.width):
+            col_series = input_frame.to_series(col_pos)
+            rem_vals = col_series.gather(rem_ords)
+            surv_vals = col_series.gather(surv_ords)
+            if not rem_vals.eq_missing(surv_vals).all():
+                raise DataIntegrityError(
+                    "Removed row does not match its mapped survivor across all columns.",
+                    context={"position": col_pos},
+                )
+
+    # Full partition completeness check (every 0..N-1 accounted for once).
+    if n_in > 0:
+        combined = pl.concat([ret, rem_df["removed_input_ordinal"]]) if rem_df.height > 0 else ret
+        if combined.len() != n_in or combined.n_unique() != n_in:
+            raise DataIntegrityError("Retained and removed ordinals fail to partition input rows.")
+
+    # Verify output rows strictly match gathered retained input rows.
+    for col_pos in range(input_frame.width):
+        expected_out = input_frame.to_series(col_pos).gather(ret)
+        if not output_frame.to_series(col_pos).equals(expected_out, null_equal=True):
+            raise DataIntegrityError(
+                "Output rows disagree with retained input rows.",
+                context={"position": col_pos},
+            )
+
+    # Enforce exactly one retained representative per exact full-row equality group.
+    if output_frame.height > 1 and output_frame.n_unique() != output_frame.height:
+        raise DataIntegrityError(
+            "Retained output rows contain multiple identical full-row representatives."
+        )
+
+    # Verify inline contract parity when explicit_survivor_map is emitted.
+    if lineage_contract.lineage_strategy == "explicit_survivor_map":
+        if lineage_contract.retained_input_ordinals != tuple(ret.to_list()):
+            raise DataIntegrityError("Inline retained_input_ordinals disagrees with evidence.")
+        expected_pairs = tuple(
+            DuplicateSurvivorMapping(removed_input_ordinal=r, survivor_input_ordinal=s)
+            for r, s in rem_df.iter_rows()
+        )
+        if lineage_contract.sample_or_bounded_mappings != expected_pairs:
+            raise DataIntegrityError("Inline sample_or_bounded_mappings disagrees with evidence.")
+
+
+def _execute_remove_exact_duplicates(
+    frame: pl.DataFrame,
+    input_schema: TransformationSchema,
+    *,
+    input_identity: TransformationInputIdentity,
+    params: RemoveExactDuplicatesParameters,
+    max_inline_lineage_rows: int = DEFAULT_MAX_INLINE_LINEAGE_ROWS,
+    max_lineage_bytes: int = DEFAULT_MAX_LINEAGE_BYTES,
+) -> tuple[
+    pl.DataFrame,
+    TransformationDispositionSummary,
+    TransformationLineageContract,
+    DuplicateLineageEvidence,
+]:
+    if (
+        params.comparison != DuplicateComparisonMode.FULL_ROW_EXACT
+        or params.retention != DuplicateRetentionPolicy.FIRST_INPUT_OCCURRENCE
+    ):
+        raise UnsupportedOperationError("Unsupported deduplication comparison or retention mode.")
+
+    n_in = frame.height
+    width = len(input_schema.columns)
+    if n_in == 0:
+        out_frame = frame.select(
+            [pl.nth(col.position).alias(col.name) for col in input_schema.columns]
+        )
+        retained_ords = pl.Series("retained_input_ordinal", [], dtype=pl.Int64)
+        removed_pairs = pl.DataFrame(
+            schema={"removed_input_ordinal": pl.Int64, "survivor_input_ordinal": pl.Int64}
+        )
+    else:
+        key_cols = [f"__c{idx}" for idx in range(width)]
+        work = frame.select(
+            [
+                pl.nth(col.position).alias(f"__c{idx}")
+                for idx, col in enumerate(input_schema.columns)
+            ]
+        ).with_row_index("__ord")
+        survivors = work.unique(subset=key_cols, keep="first", maintain_order=True).select(
+            pl.col("__ord").cast(pl.Int64).alias("__surv_ord"),
+            *[pl.col(k) for k in key_cols],
+        )
+        mapped = work.join(survivors, on=key_cols, how="left", nulls_equal=True)
+        if mapped.height != n_in or mapped["__surv_ord"].null_count() != 0:
+            raise DataIntegrityError("Exact duplicate survivor join violated row mapping.")
+        retained_ords = survivors["__surv_ord"].alias("retained_input_ordinal")
+        removed_pairs = (
+            mapped.filter(pl.col("__ord").cast(pl.Int64) != pl.col("__surv_ord"))
+            .select(
+                pl.col("__ord").cast(pl.Int64).alias("removed_input_ordinal"),
+                pl.col("__surv_ord").alias("survivor_input_ordinal"),
+            )
+            .sort("removed_input_ordinal")
+        )
+        out_frame = survivors.select(
+            [pl.col(f"__c{idx}").alias(col.name) for idx, col in enumerate(input_schema.columns)]
+        )
+
+    est_bytes = int(retained_ords.estimated_size() + removed_pairs.estimated_size())
+    if est_bytes > max_lineage_bytes:
+        raise PayloadTooLargeError(
+            "Complete duplicate survivor lineage exceeds configured memory budget.",
+            context={"max_lineage_bytes": max_lineage_bytes},
+        )
+
+    is_inline = n_in <= max_inline_lineage_rows
+    evidence = DuplicateLineageEvidence(
+        retained_ordinals=retained_ords,
+        removed_to_survivor=removed_pairs,
+        estimated_bytes=est_bytes,
+        is_inline=is_inline,
+    )
+
+    retained_count = out_frame.height
+    removed_count = removed_pairs.height
+    if is_inline:
+        mappings = tuple(
+            DuplicateSurvivorMapping(removed_input_ordinal=r, survivor_input_ordinal=s)
+            for r, s in removed_pairs.iter_rows()
+        )
+        lineage = TransformationLineageContract(
+            parent_artifact_id=input_identity.input_artifact_id,
+            parent_row_count=n_in,
+            retained_row_count=retained_count,
+            removed_row_count=removed_count,
+            lineage_strategy="explicit_survivor_map",
+            sample_or_bounded_mappings=mappings,
+            retained_input_ordinals=tuple(retained_ords.to_list()),
+        )
+    else:
+        lineage = TransformationLineageContract(
+            parent_artifact_id=input_identity.input_artifact_id,
+            parent_row_count=n_in,
+            retained_row_count=retained_count,
+            removed_row_count=removed_count,
+            lineage_strategy="bounded_sidecar_artifact",
+        )
+
+    verify_duplicate_lineage_evidence(frame, out_frame, lineage, evidence)
+
+    disposition = TransformationDispositionSummary(
+        operation=TransformationOperationId.REMOVE_EXACT_DUPLICATES,
+        input_row_count=n_in,
+        output_row_count=retained_count,
+        retained_row_count=retained_count,
+        removed_row_count=removed_count,
+        quarantined_row_count=0,
+        affected_row_count=removed_count,
+        changed_cell_count=None,
+        changed_column_count=None,
+    )
+    return out_frame, disposition, lineage, evidence
+
+
 def _verify_output_preservation(
     input_frame: pl.DataFrame,
     output_frame: pl.DataFrame,
@@ -327,6 +769,11 @@ def _verify_output_preservation(
         max_cells=max_cells,
         error_context="Transformed output frame",
     )
+    if operation == TransformationOperationId.REMOVE_EXACT_DUPLICATES:
+        if output_frame.height > input_frame.height:
+            raise DataIntegrityError("Deduplication cannot increase output row count.")
+        return
+
     if output_frame.height != input_frame.height:
         raise DataIntegrityError(
             "Non-row-removing transformation altered output row count.",
@@ -349,6 +796,16 @@ def _verify_output_preservation(
                     "Value transformation unexpectedly altered an unselected column.",
                     context={"position": col.position},
                 )
+        elif operation == TransformationOperationId.CAST_COLUMN:
+            if (
+                not output_frame.to_series(col.position)
+                .is_null()
+                .equals(input_frame.to_series(col.position).is_null())
+            ):
+                raise DataIntegrityError(
+                    "Strict cast altered null positions.",
+                    context={"position": col.position},
+                )
 
 
 def execute_transformation(
@@ -362,8 +819,10 @@ def execute_transformation(
     max_columns: int = DEFAULT_MAX_COLUMNS,
     max_cells: int = DEFAULT_MAX_CELLS,
     max_decoded_utf8_bytes: int = DEFAULT_MAX_DECODED_UTF8_BYTES,
+    max_inline_lineage_rows: int = DEFAULT_MAX_INLINE_LINEAGE_ROWS,
+    max_lineage_bytes: int = DEFAULT_MAX_LINEAGE_BYTES,
 ) -> TransformationExecutionResult:
-    """Execute one approved Part 3.3.2 operation deterministically on an in-memory DataFrame."""
+    """Execute one approved Part 3.3.2–3.3.3 operation deterministically on an in-memory frame."""
     if not isinstance(frame, pl.DataFrame):
         raise InvalidInputError("frame must be an eager Polars DataFrame.")
     if not isinstance(input_schema, TransformationSchema):
@@ -382,6 +841,8 @@ def execute_transformation(
         ("max_columns", max_columns),
         ("max_cells", max_cells),
         ("max_decoded_utf8_bytes", max_decoded_utf8_bytes),
+        ("max_inline_lineage_rows", max_inline_lineage_rows),
+        ("max_lineage_bytes", max_lineage_bytes),
     ):
         if isinstance(val, bool) or not isinstance(val, int) or val < 1:
             raise InvalidInputError(f"{name} must be a positive integer.", context={"field": name})
@@ -398,9 +859,9 @@ def execute_transformation(
         configuration=configuration,
     )
 
-    if configuration.operation not in _PART_332_SUPPORTED_OPERATIONS:
+    if configuration.operation not in _SUPPORTED_OPERATIONS:
         raise UnsupportedOperationError(
-            "Transformation operation is not implemented in Part 3.3.2 executor.",
+            "Transformation operation is not supported by executor.",
             context={"operation": str(configuration.operation)},
         )
 
@@ -412,6 +873,11 @@ def execute_transformation(
         max_cells=max_cells,
         error_context="Input frame",
     )
+    _check_string_byte_budget(
+        frame,
+        input_schema,
+        max_decoded_utf8_bytes=max_decoded_utf8_bytes,
+    )
 
     predicted_schema = validate_and_predict_output_schema(configuration, input_schema)
     execution_identity = TransformationExecutionIdentity.for_input_and_config(
@@ -421,6 +887,8 @@ def execute_transformation(
 
     params = configuration.parameters
     selected_positions: list[int] = []
+    lineage_evidence: DuplicateLineageEvidence | None = None
+
     if configuration.operation == TransformationOperationId.RENAME_COLUMNS:
         assert isinstance(params, RenameColumnsParameters)
         out_frame, changed_col_count = _execute_rename_columns(
@@ -436,6 +904,46 @@ def execute_transformation(
             affected_row_count=None,
             changed_cell_count=None,
             changed_column_count=changed_col_count,
+        )
+        lineage = TransformationLineageContract(
+            parent_artifact_id=input_identity.input_artifact_id,
+            parent_row_count=frame.height,
+            retained_row_count=frame.height,
+            removed_row_count=0,
+            lineage_strategy="identity_ordinal_preserving",
+        )
+    elif configuration.operation == TransformationOperationId.REMOVE_EXACT_DUPLICATES:
+        assert isinstance(params, RemoveExactDuplicatesParameters)
+        out_frame, disposition, lineage, lineage_evidence = _execute_remove_exact_duplicates(
+            frame,
+            input_schema,
+            input_identity=input_identity,
+            params=params,
+            max_inline_lineage_rows=max_inline_lineage_rows,
+            max_lineage_bytes=max_lineage_bytes,
+        )
+    elif configuration.operation == TransformationOperationId.CAST_COLUMN:
+        assert isinstance(params, CastColumnParameters)
+        out_frame, selected_positions, changed_cells = _execute_cast_column(
+            frame, input_schema, params
+        )
+        disposition = TransformationDispositionSummary(
+            operation=configuration.operation,
+            input_row_count=frame.height,
+            output_row_count=frame.height,
+            retained_row_count=frame.height,
+            removed_row_count=0,
+            quarantined_row_count=0,
+            affected_row_count=changed_cells,
+            changed_cell_count=changed_cells,
+            changed_column_count=1,
+        )
+        lineage = TransformationLineageContract(
+            parent_artifact_id=input_identity.input_artifact_id,
+            parent_row_count=frame.height,
+            retained_row_count=frame.height,
+            removed_row_count=0,
+            lineage_strategy="identity_ordinal_preserving",
         )
     else:
         if configuration.operation == TransformationOperationId.TRIM_WHITESPACE:
@@ -471,6 +979,13 @@ def execute_transformation(
             changed_cell_count=changed_cells,
             changed_column_count=changed_col_count,
         )
+        lineage = TransformationLineageContract(
+            parent_artifact_id=input_identity.input_artifact_id,
+            parent_row_count=frame.height,
+            retained_row_count=frame.height,
+            removed_row_count=0,
+            lineage_strategy="identity_ordinal_preserving",
+        )
 
     _verify_output_preservation(
         frame,
@@ -484,18 +999,11 @@ def execute_transformation(
         max_cells=max_cells,
     )
 
-    lineage = TransformationLineageContract(
-        parent_artifact_id=input_identity.input_artifact_id,
-        parent_row_count=frame.height,
-        retained_row_count=frame.height,
-        removed_row_count=0,
-        lineage_strategy="identity_ordinal_preserving",
-    )
-
     return TransformationExecutionResult(
         transformed_frame=out_frame,
         output_schema=predicted_schema,
         disposition_summary=disposition,
         lineage_contract=lineage,
         execution_identity=execution_identity,
+        duplicate_lineage_evidence=lineage_evidence,
     )
