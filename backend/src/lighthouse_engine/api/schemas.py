@@ -634,6 +634,8 @@ class DeletionImpactSummarySchema(BaseModel):
     failed_materialization_count: int = Field(ge=0)
     profile_record_count: int = Field(default=0, ge=0)
     quality_assessment_record_count: int = Field(default=0, ge=0)
+    transformation_execution_count: int = Field(default=0, ge=0)
+    transformation_auth_count: int = Field(default=0, ge=0)
     total_artifact_count: int = Field(ge=0)
     artifact_counts_by_category: dict[str, int]
     present_artifact_count: int = Field(ge=0)
@@ -1005,6 +1007,212 @@ class QualityOutcomesResponse(BaseModel):
     assessment_id: str
     profile_id: str
     items: list[QualityRuleOutcomeItemSchema]
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    returned_count: int = Field(ge=0)
+    total_count: int = Field(ge=0)
+    unfiltered_total_count: int = Field(ge=0)
+    has_more: bool
+    next_offset: int | None = None
+    response_budget_limited: bool
+
+
+class TransformationPlanRequest(BaseModel):
+    """Non-mutating transformation compatibility and predicted-schema plan request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    configuration: dict[str, Any]
+
+
+class TransformationAuthorizationRequest(BaseModel):
+    """Operation-specific manual confirmation token issuance request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    configuration: dict[str, Any]
+    explicit_confirmation: bool
+
+
+class TransformationExecutionRequest(BaseModel):
+    """Authorized safe transformation execution request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    configuration: dict[str, Any]
+    confirmation_token: str = Field(min_length=1, max_length=2_048)
+    explicit_confirmation: bool
+
+
+class TransformationPlanResponse(BaseModel):
+    """Non-mutating transformation compatibility and predicted output schema plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    input_artifact_id: str
+    input_artifact_sha256: str
+    input_representation_version: str
+    input_schema_fingerprint: str
+    input_schema: dict[str, Any]
+    output_representation_version: str
+    output_schema_fingerprint: str
+    output_schema: dict[str, Any]
+    operation: str
+    operation_version: str
+    registry_version: str
+    algorithm_version: str
+    configuration_fingerprint: str
+    logical_execution_id: str
+    row_count: int = Field(ge=0)
+    input_column_count: int = Field(ge=1)
+    output_column_count: int = Field(ge=1)
+    preserves_rows: bool
+    preserves_column_values: bool
+    reusable_execution_id: str | None = None
+    reusable_output_artifact_id: str | None = None
+    planned_at_utc: dt.datetime
+
+
+class TransformationAuthorizationResponse(BaseModel):
+    """Server-issued signed confirmation token bound to input state & config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan: TransformationPlanResponse
+    confirmation_token: str
+    token_version: int = Field(ge=1)
+    purpose: str
+    dataset_id: str
+    materialization_id: str
+    input_artifact_id: str
+    input_artifact_sha256: str
+    input_schema_fingerprint: str
+    configuration_fingerprint: str
+    execution_identity_fingerprint: str
+    operation: str
+    operation_version: str
+    registry_version: str
+    algorithm_version: str
+    explicit_confirmation: Literal[True] = True
+    issued_at_utc: dt.datetime
+    expires_at_utc: dt.datetime
+    ttl_seconds: int = Field(ge=1)
+
+
+class TransformationAccountingSchema(BaseModel):
+    """Exact record and cell disposition accounting for one transformation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_row_count: int | None = None
+    output_row_count: int | None = None
+    retained_row_count: int | None = None
+    removed_row_count: int | None = None
+    quarantined_row_count: int | None = None
+    affected_row_count: int | None = None
+    changed_cell_count: int | None = None
+    changed_column_count: int | None = None
+
+
+class TransformationExecutionDetailResponse(BaseModel):
+    """Detailed persisted transformation execution state, outputs, and integrity flags."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: str
+    logical_execution_id: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    input_artifact_id: str
+    input_artifact_sha256: str
+    input_representation_version: str
+    input_schema_fingerprint: str
+    operation: str
+    operation_version: str
+    registry_version: str
+    algorithm_version: str
+    configuration_fingerprint: str
+    status: str
+    reused: bool
+    integrity_verified: bool
+    output_artifact_id: str | None = None
+    output_artifact_sha256: str | None = None
+    output_byte_size: int = Field(ge=0)
+    output_representation_version: str | None = None
+    output_schema_fingerprint: str | None = None
+    output_schema: dict[str, Any] | None = None
+    lineage_artifact_id: str | None = None
+    lineage_artifact_sha256: str | None = None
+    lineage_byte_size: int = Field(ge=0)
+    lineage_strategy: str | None = None
+    accounting: TransformationAccountingSchema
+    error_code: str | None = None
+    error_detail: dict[str, Any] | None = None
+    created_at_utc: dt.datetime
+    completed_at_utc: dt.datetime | None = None
+
+
+class TransformationHistoryItemSchema(BaseModel):
+    """Compact transformation execution summary item for paginated history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: str
+    logical_execution_id: str
+    materialization_id: str
+    operation: str
+    operation_version: str
+    registry_version: str
+    algorithm_version: str
+    configuration_fingerprint: str
+    status: str
+    output_artifact_id: str | None = None
+    output_byte_size: int = Field(ge=0)
+    output_schema_fingerprint: str | None = None
+    lineage_strategy: str | None = None
+    input_row_count: int | None = None
+    output_row_count: int | None = None
+    retained_row_count: int | None = None
+    removed_row_count: int | None = None
+    error_code: str | None = None
+    created_at_utc: dt.datetime
+    completed_at_utc: dt.datetime | None = None
+
+
+class TransformationHistoryResponse(BaseModel):
+    """Bounded keyset-paginated transformation execution history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[TransformationHistoryItemSchema]
+    next_cursor: str | None = None
+
+
+class TransformationLineageItemSchema(BaseModel):
+    """One verified row mapping entry showing retained or removed-with-survivor ordinal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_ordinal: int = Field(ge=0)
+    role: Literal["retained", "removed"]
+    survivor_input_ordinal: int = Field(ge=0)
+
+
+class TransformationLineageResponse(BaseModel):
+    """Bounded paginated row lineage for one succeeded transformation execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: str
+    lineage_strategy: str
+    parent_row_count: int = Field(ge=0)
+    retained_row_count: int = Field(ge=0)
+    removed_row_count: int = Field(ge=0)
+    items: list[TransformationLineageItemSchema]
     limit: int = Field(ge=1)
     offset: int = Field(ge=0)
     returned_count: int = Field(ge=0)

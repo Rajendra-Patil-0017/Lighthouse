@@ -145,7 +145,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Configure Polars thread pool BEFORE importing Polars anywhere in worker process.
     policy_block = (
-        req.get("profiling_policy")
+        req.get("transformation_policy")
+        or req.get("profiling_policy")
         or req.get("preview_policy")
         or req.get("connector_policy")
         or {}
@@ -168,6 +169,349 @@ def main(argv: list[str] | None = None) -> int:
     from lighthouse_engine.infrastructure.connectors.xlsx_connector import extract_xlsx_to_parquet
 
     try:
+        if req.get("operation") == "impact_preview":
+            import polars as pl
+
+            from lighthouse_engine.domain.identifiers import (
+                ArtifactId,
+                DatasetId,
+                MaterializationId,
+                SnapshotId,
+            )
+            from lighthouse_engine.domain.transformations import (
+                CANONICAL_REPRESENTATION_VERSION,
+                TransformationColumnType,
+                TransformationConfiguration,
+                TransformationInputIdentity,
+                TransformationLogicalType,
+                TransformationSchema,
+                TransformationSchemaColumn,
+            )
+            from lighthouse_engine.errors import PayloadTooLargeError
+            from lighthouse_engine.infrastructure.transformations import (
+                simulate_transformation_impact,
+            )
+
+            tx_policy = req["transformation_policy"]
+            release_path = staging_dir / ".impact_preview_job_release"
+            deadline = __import__("time").monotonic() + 30.0
+            while not release_path.is_file():
+                if __import__("time").monotonic() > deadline:
+                    raise LighthouseError(
+                        "Impact preview worker startup handshake timed out.",
+                        internal_detail="startup_handshake",
+                    )
+                __import__("time").sleep(0.01)
+
+            if req.get("protocol_version") != "lh_impact_preview_worker_v1":
+                raise LighthouseError(
+                    "Unsupported impact preview worker protocol.",
+                    internal_detail="protocol_version",
+                )
+
+            parquet_path = Path(req["parquet_path"])
+            preflight_schema = pl.read_parquet_schema(parquet_path)
+            if len(preflight_schema) > int(tx_policy["max_columns"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds configured column limit for impact preview.",
+                    context={"max_columns": int(tx_policy["max_columns"])},
+                )
+            lf = pl.scan_parquet(parquet_path)
+            actual_rows = int(lf.select(pl.len()).collect().item())
+            if actual_rows > int(tx_policy["max_rows"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds configured row limit for impact preview.",
+                    context={"max_rows": int(tx_policy["max_rows"])},
+                )
+            if actual_rows * len(preflight_schema) > int(tx_policy["max_cells"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds configured cell limit for impact preview.",
+                    context={"max_cells": int(tx_policy["max_cells"])},
+                )
+            byte_exprs = [
+                pl.nth(idx).str.len_bytes().cast(pl.UInt64).sum()
+                for idx in range(len(preflight_schema))
+            ]
+            decoded_bytes = (
+                sum(int(v) for v in lf.select(*byte_exprs).collect().row(0)) if byte_exprs else 0
+            )
+            if decoded_bytes > int(tx_policy["max_decoded_utf8_bytes"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds decoded UTF-8 byte limit for impact preview.",
+                    context={"max_decoded_utf8_bytes": int(tx_policy["max_decoded_utf8_bytes"])},
+                )
+
+            schema_raw = req["input_schema"]
+            schema_cols = tuple(
+                TransformationSchemaColumn(
+                    name=str(c["name"]),
+                    position=int(c["position"]),
+                    column_type=TransformationColumnType(
+                        TransformationLogicalType(
+                            str(
+                                (c["column_type"] if isinstance(c.get("column_type"), dict) else c)[
+                                    "logical_type"
+                                ]
+                            )
+                        ),
+                        precision=(
+                            c["column_type"] if isinstance(c.get("column_type"), dict) else c
+                        ).get("precision"),
+                        scale=(
+                            c["column_type"] if isinstance(c.get("column_type"), dict) else c
+                        ).get("scale"),
+                    ),
+                    nullable=bool(c.get("nullable", True)),
+                    source_column_ref=c.get("source_column_ref"),
+                )
+                for c in schema_raw["columns"]
+            )
+            in_schema = TransformationSchema(
+                columns=schema_cols,
+                representation_version=str(schema_raw["representation_version"]),
+            )
+            if in_schema.representation_version != CANONICAL_REPRESENTATION_VERSION:
+                raise LighthouseError(
+                    "Unsupported transformation input schema version.",
+                    internal_detail="input_representation_version",
+                )
+
+            tx_config = TransformationConfiguration.from_mapping(req["configuration"])
+            id_raw = req["input_identity"]
+            in_identity = TransformationInputIdentity(
+                dataset_id=DatasetId(str(id_raw["dataset_id"])),
+                input_artifact_id=ArtifactId(str(id_raw["input_artifact_id"])),
+                input_artifact_sha256=str(id_raw["input_artifact_sha256"]),
+                input_representation_version=str(id_raw["input_representation_version"]),
+                input_schema_fingerprint=str(id_raw["input_schema_fingerprint"]),
+                source_snapshot_id=SnapshotId(str(id_raw["source_snapshot_id"])),
+                source_materialization_id=MaterializationId(
+                    str(id_raw["source_materialization_id"])
+                ),
+            )
+
+            in_frame = pl.read_parquet(parquet_path)
+            summary, pred_schema, exec_id_fp, warnings, limitations = (
+                simulate_transformation_impact(
+                    in_frame,
+                    input_schema=in_schema,
+                    configuration=tx_config,
+                    input_identity=in_identity,
+                    max_rows=int(tx_policy["max_rows"]),
+                    max_columns=int(tx_policy["max_columns"]),
+                    max_cells=int(tx_policy["max_cells"]),
+                    max_decoded_utf8_bytes=int(tx_policy["max_decoded_utf8_bytes"]),
+                    max_inline_lineage_rows=int(tx_policy["max_inline_lineage_rows"]),
+                    max_lineage_bytes=int(tx_policy["max_lineage_bytes"]),
+                )
+            )
+            _write_result_atomically(
+                res_path,
+                {
+                    "ok": True,
+                    "protocol_version": "lh_impact_preview_worker_v1",
+                    "summary": summary.to_canonical_dict(),
+                    "predicted_output_schema": pred_schema.to_canonical_dict(),
+                    "execution_identity_fingerprint": exec_id_fp,
+                    "warnings": list(warnings),
+                    "limitations": list(limitations),
+                    "sampled_peak_rss_bytes": _sample_self_peak_rss_bytes(),
+                },
+            )
+            return 0
+
+        if req.get("operation") == "transformation":
+            import polars as pl
+
+            from lighthouse_engine.domain.identifiers import (
+                ArtifactId,
+                DatasetId,
+                MaterializationId,
+                SnapshotId,
+            )
+            from lighthouse_engine.domain.transformations import (
+                CANONICAL_REPRESENTATION_VERSION,
+                TransformationAuthorizationBinding,
+                TransformationColumnType,
+                TransformationConfiguration,
+                TransformationInputIdentity,
+                TransformationLogicalType,
+                TransformationSchema,
+                TransformationSchemaColumn,
+            )
+            from lighthouse_engine.infrastructure.transformations import (
+                execute_transformation,
+                write_and_verify_sidecar_lineage_parquet,
+                write_and_verify_typed_parquet,
+            )
+
+            tx_policy = req["transformation_policy"]
+            release_path = staging_dir / ".transformation_job_release"
+            deadline = __import__("time").monotonic() + 30.0
+            while not release_path.is_file():
+                if __import__("time").monotonic() > deadline:
+                    raise LighthouseError(
+                        "Transformation worker startup handshake timed out.",
+                        internal_detail="startup_handshake",
+                    )
+                __import__("time").sleep(0.01)
+
+            if req.get("protocol_version") != "lh_transform_worker_v1":
+                raise LighthouseError(
+                    "Unsupported transformation worker protocol.",
+                    internal_detail="protocol_version",
+                )
+
+            parquet_path = Path(req["parquet_path"])
+            out_parquet_path = Path(req["output_parquet_path"])
+            lineage_parquet_path = Path(req["lineage_parquet_path"])
+
+            schema_raw = req["input_schema"]
+            schema_cols = tuple(
+                TransformationSchemaColumn(
+                    name=str(c["name"]),
+                    position=int(c["position"]),
+                    column_type=TransformationColumnType(
+                        TransformationLogicalType(
+                            str(
+                                (c["column_type"] if isinstance(c.get("column_type"), dict) else c)[
+                                    "logical_type"
+                                ]
+                            )
+                        ),
+                        precision=(
+                            c["column_type"] if isinstance(c.get("column_type"), dict) else c
+                        ).get("precision"),
+                        scale=(
+                            c["column_type"] if isinstance(c.get("column_type"), dict) else c
+                        ).get("scale"),
+                    ),
+                    nullable=bool(c.get("nullable", True)),
+                    source_column_ref=c.get("source_column_ref"),
+                )
+                for c in schema_raw["columns"]
+            )
+            in_schema = TransformationSchema(
+                columns=schema_cols,
+                representation_version=str(schema_raw["representation_version"]),
+            )
+            if in_schema.representation_version != CANONICAL_REPRESENTATION_VERSION:
+                raise LighthouseError(
+                    "Unsupported transformation input schema version.",
+                    internal_detail="input_representation_version",
+                )
+
+            tx_config = TransformationConfiguration.from_mapping(req["configuration"])
+            id_raw = req["input_identity"]
+            in_identity = TransformationInputIdentity(
+                dataset_id=DatasetId(str(id_raw["dataset_id"])),
+                input_artifact_id=ArtifactId(str(id_raw["input_artifact_id"])),
+                input_artifact_sha256=str(id_raw["input_artifact_sha256"]),
+                input_representation_version=str(id_raw["input_representation_version"]),
+                input_schema_fingerprint=str(id_raw["input_schema_fingerprint"]),
+                source_snapshot_id=SnapshotId(str(id_raw["source_snapshot_id"])),
+                source_materialization_id=MaterializationId(
+                    str(id_raw["source_materialization_id"])
+                ),
+            )
+            auth_binding = TransformationAuthorizationBinding.create(
+                input_identity=in_identity,
+                configuration=tx_config,
+                explicit_confirmation=bool(req["explicit_confirmation"]),
+            )
+
+            in_frame = pl.read_parquet(parquet_path)
+            tx_result = execute_transformation(
+                in_frame,
+                input_schema=in_schema,
+                configuration=tx_config,
+                input_identity=in_identity,
+                authorization_binding=auth_binding,
+                max_rows=int(tx_policy["max_rows"]),
+                max_columns=int(tx_policy["max_columns"]),
+                max_cells=int(tx_policy["max_cells"]),
+                max_decoded_utf8_bytes=int(tx_policy["max_decoded_utf8_bytes"]),
+                max_inline_lineage_rows=int(tx_policy["max_inline_lineage_rows"]),
+                max_lineage_bytes=int(tx_policy["max_lineage_bytes"]),
+            )
+
+            out_size, out_sha = write_and_verify_typed_parquet(
+                expected_frame=tx_result.transformed_frame,
+                expected_schema=tx_result.output_schema,
+                output_parquet_path=out_parquet_path,
+                max_output_parquet_bytes=int(tx_policy["max_output_parquet_bytes"]),
+            )
+
+            lineage_strategy = tx_result.lineage_contract.lineage_strategy
+            lineage_json_obj: dict[str, Any] | None = None
+            lin_size = 0
+            lin_sha: str | None = None
+            if lineage_strategy == "bounded_sidecar_artifact":
+                if tx_result.duplicate_lineage_evidence is None:
+                    raise LighthouseError("Missing complete sidecar duplicate lineage evidence.")
+                lin_size, lin_sha = write_and_verify_sidecar_lineage_parquet(
+                    input_frame=in_frame,
+                    output_frame=tx_result.transformed_frame,
+                    lineage_contract=tx_result.lineage_contract,
+                    evidence=tx_result.duplicate_lineage_evidence,
+                    lineage_parquet_path=lineage_parquet_path,
+                    max_lineage_parquet_bytes=int(tx_policy["max_lineage_parquet_bytes"]),
+                )
+            elif lineage_strategy == "explicit_survivor_map":
+                lineage_json_obj = {
+                    "lineage_strategy": lineage_strategy,
+                    "parent_row_count": tx_result.lineage_contract.parent_row_count,
+                    "retained_row_count": tx_result.lineage_contract.retained_row_count,
+                    "removed_row_count": tx_result.lineage_contract.removed_row_count,
+                    "retained_input_ordinals": list(
+                        tx_result.lineage_contract.retained_input_ordinals or ()
+                    ),
+                    "mappings": [
+                        {
+                            "removed_input_ordinal": m.removed_input_ordinal,
+                            "survivor_input_ordinal": m.survivor_input_ordinal,
+                        }
+                        for m in tx_result.lineage_contract.sample_or_bounded_mappings
+                    ],
+                }
+            else:
+                lineage_json_obj = {
+                    "lineage_strategy": lineage_strategy,
+                    "parent_row_count": tx_result.lineage_contract.parent_row_count,
+                    "retained_row_count": tx_result.lineage_contract.retained_row_count,
+                    "removed_row_count": tx_result.lineage_contract.removed_row_count,
+                }
+
+            disp = tx_result.disposition_summary
+            _write_result_atomically(
+                res_path,
+                {
+                    "ok": True,
+                    "protocol_version": "lh_transform_worker_v1",
+                    "output_representation_version": tx_result.output_schema.representation_version,
+                    "output_schema": tx_result.output_schema.to_canonical_dict(),
+                    "output_schema_fingerprint": tx_result.output_schema.schema_fingerprint(),
+                    "output_byte_size": out_size,
+                    "output_sha256_hex": out_sha,
+                    "lineage_strategy": lineage_strategy,
+                    "lineage_byte_size": lin_size,
+                    "lineage_sha256_hex": lin_sha,
+                    "lineage_payload": lineage_json_obj,
+                    "disposition": {
+                        "input_row_count": disp.input_row_count,
+                        "output_row_count": disp.output_row_count,
+                        "retained_row_count": disp.retained_row_count,
+                        "removed_row_count": disp.removed_row_count,
+                        "quarantined_row_count": disp.quarantined_row_count,
+                        "affected_row_count": disp.affected_row_count,
+                        "changed_cell_count": disp.changed_cell_count,
+                        "changed_column_count": disp.changed_column_count,
+                    },
+                    "sampled_peak_rss_bytes": _sample_self_peak_rss_bytes(),
+                },
+            )
+            return 0
+
         if req.get("operation") == "profiling":
             import polars as pl
 

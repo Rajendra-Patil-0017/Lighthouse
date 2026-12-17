@@ -165,7 +165,7 @@ def _assert_no_workspace_recovery_or_dataset_conflict(
         for entry in config.layout.staging_dir.iterdir():
             if (
                 entry.is_dir()
-                and entry.name.startswith(("ingest_", "mat_", "prv_", "prof_"))
+                and entry.name.startswith(("ingest_", "mat_", "prv_", "prof_", "tx_"))
                 and _is_worker_lock_active(entry / ".worker.lock")
             ):
                 raise DeletionBusyError(
@@ -292,6 +292,9 @@ def _evaluate_plan_from_state(
         profile_record_count=len(bundle.profile_ids),
         quality_assessment_ids=bundle.quality_assessment_ids,
         quality_assessment_record_count=len(bundle.quality_assessment_ids),
+        transformation_execution_ids=bundle.transformation_execution_ids,
+        transformation_execution_count=len(bundle.transformation_execution_ids),
+        transformation_auth_count=bundle.transformation_auth_count,
     )
 
     if all_blockers:
@@ -853,6 +856,8 @@ def execute_dataset_deletion(
                     artifact_ids=all_art_ids,
                     profile_ids=inv.profile_ids,
                     quality_assessment_ids=inv.quality_assessment_ids,
+                    transformation_execution_ids=inv.transformation_execution_ids,
+                    expected_transformation_auth_count=inv.transformation_auth_count,
                     now_utc=clock(),
                     before_commit_hook=(
                         (lambda stage_name: failure_hook(stage_name, None))

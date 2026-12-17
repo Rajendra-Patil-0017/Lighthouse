@@ -635,3 +635,208 @@ class QualityAssessmentRecordORM(Base):
     assessment_result_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     assessment_byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class TransformationExecutionORM(Base):
+    """Persistent execution attempt & immutable succeeded record for safe transformations."""
+
+    __tablename__ = "transformation_executions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["source_snapshot_id", "dataset_id"],
+            ["source_snapshots.id", "source_snapshots.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_tx_snapshot_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["input_artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_tx_input_artifact_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["materialization_id", "dataset_id", "source_snapshot_id", "input_artifact_id"],
+            [
+                "connector_materializations.id",
+                "connector_materializations.dataset_id",
+                "connector_materializations.source_snapshot_id",
+                "connector_materializations.derived_artifact_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_tx_materialization_same_ownership",
+        ),
+        ForeignKeyConstraint(
+            ["output_artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_tx_output_artifact_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["lineage_artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_tx_lineage_artifact_same_dataset",
+        ),
+        Index(
+            "uq_transformation_executions_succeeded_logical",
+            "logical_execution_id",
+            unique=True,
+            sqlite_where=text("status = 'succeeded'"),
+        ),
+        Index(
+            "ix_transformation_executions_mat_created",
+            "materialization_id",
+            "created_at_utc",
+        ),
+        Index(
+            "ix_transformation_executions_dataset_created",
+            "dataset_id",
+            "created_at_utc",
+        ),
+        CheckConstraint(
+            "status IN ('running', 'succeeded', 'failed')",
+            name="ck_tx_status_valid",
+        ),
+        CheckConstraint(
+            "length(input_artifact_sha256) = 64 AND length(input_schema_fingerprint) = 64 "
+            "AND length(configuration_fingerprint) = 64 "
+            "AND length(logical_execution_id) = 64",
+            name="ck_tx_sha256_lengths",
+        ),
+        CheckConstraint(
+            "output_byte_size >= 0 AND lineage_byte_size >= 0",
+            name="ck_tx_byte_sizes_nonneg",
+        ),
+        CheckConstraint(
+            "status != 'succeeded' OR ("
+            "output_artifact_id IS NOT NULL "
+            "AND output_artifact_sha256 IS NOT NULL AND length(output_artifact_sha256) = 64 "
+            "AND output_schema_fingerprint IS NOT NULL AND length(output_schema_fingerprint) = 64 "
+            "AND output_representation_version = 'transformed_tabular_v1' "
+            "AND output_schema_json IS NOT NULL "
+            "AND lineage_strategy IS NOT NULL "
+            "AND input_row_count IS NOT NULL AND output_row_count IS NOT NULL "
+            "AND retained_row_count IS NOT NULL AND removed_row_count IS NOT NULL "
+            "AND quarantined_row_count = 0 "
+            "AND retained_row_count >= 0 AND removed_row_count >= 0 "
+            "AND retained_row_count + removed_row_count = input_row_count "
+            "AND output_row_count = retained_row_count "
+            "AND completed_at_utc IS NOT NULL)",
+            name="ck_tx_succeeded_complete",
+        ),
+        CheckConstraint(
+            "status != 'failed' OR ("
+            "output_artifact_id IS NULL AND lineage_artifact_id IS NULL "
+            "AND completed_at_utc IS NOT NULL)",
+            name="ck_tx_failed_no_outputs",
+        ),
+        CheckConstraint(
+            "lineage_artifact_id IS NULL OR ("
+            "lineage_artifact_sha256 IS NOT NULL AND length(lineage_artifact_sha256) = 64 "
+            "AND lineage_strategy = 'bounded_sidecar_artifact')",
+            name="ck_tx_sidecar_lineage_consistent",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    logical_execution_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    dataset_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    source_snapshot_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("source_snapshots.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    materialization_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("connector_materializations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    input_artifact_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    input_artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_representation_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    input_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    operation_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    registry_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    algorithm_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    configuration_json: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_trust_boundary: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    output_artifact_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    output_artifact_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    output_byte_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_representation_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    output_schema_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    output_schema_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lineage_artifact_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    lineage_artifact_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lineage_byte_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lineage_strategy: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lineage_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    input_row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retained_row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    removed_row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quarantined_row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    affected_row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    changed_cell_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    changed_column_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    completed_at_utc: Mapped[dt.datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+
+
+class TransformationAuthorizationConsumptionORM(Base):
+    """Durable single-use consumption ledger preventing raw token storage or replay."""
+
+    __tablename__ = "transformation_authorization_consumptions"
+    __table_args__ = (
+        UniqueConstraint("auth_token_sha256", name="uq_tx_auth_token_sha256"),
+        Index("ix_tx_auth_execution", "execution_id"),
+        Index("ix_tx_auth_dataset", "dataset_id"),
+        CheckConstraint(
+            "length(auth_nonce_sha256) = 64 AND length(auth_token_sha256) = 64 "
+            "AND length(configuration_fingerprint) = 64 "
+            "AND length(logical_execution_id) = 64",
+            name="ck_tx_auth_sha256_lengths",
+        ),
+    )
+
+    auth_nonce_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    auth_token_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    dataset_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    materialization_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("connector_materializations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    execution_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("transformation_executions.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    logical_execution_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    consumed_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)

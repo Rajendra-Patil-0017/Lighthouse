@@ -23,12 +23,17 @@ from lighthouse_engine.errors import (
     ConnectorValidationError,
     DataIntegrityError,
     InvalidInputError,
+    InvalidTransformationAuthorizationError,
     PayloadTooLargeError,
     ProfilingCancelledError,
     ProfilingInvalidResultError,
     ProfilingResourceLimitError,
     ProfilingTimeoutError,
     ProfilingWorkerFailedError,
+    StateConflictError,
+    TransformationCancelledError,
+    TransformationIntegrityFailedError,
+    UnsupportedOperationError,
     WorkerFailedError,
     WorkerTimeoutError,
 )
@@ -179,13 +184,23 @@ def _supervise_worker_json_ipc(
             stderr=stderr_file,
             shell=False,
         )
-        process_memory_limit_bytes = (
-            int(request_payload["profiling_policy"]["windows_process_memory_limit_bytes"])
-            if request_payload.get("operation") == "profiling"
+        process_memory_limit_bytes: int | None = None
+        if (
+            request_payload.get("operation") == "profiling"
             and request_payload["profiling_policy"].get("windows_process_memory_limit_bytes")
             is not None
-            else None
-        )
+        ):
+            process_memory_limit_bytes = int(
+                request_payload["profiling_policy"]["windows_process_memory_limit_bytes"]
+            )
+        elif (
+            request_payload.get("operation") in {"transformation", "impact_preview"}
+            and request_payload["transformation_policy"].get("windows_process_memory_limit_bytes")
+            is not None
+        ):
+            process_memory_limit_bytes = int(
+                request_payload["transformation_policy"]["windows_process_memory_limit_bytes"]
+            )
         job_handle = (
             _attach_win32_kill_on_close_job(
                 proc.pid,
@@ -196,6 +211,12 @@ def _supervise_worker_json_ipc(
         )
         if request_payload.get("operation") == "profiling":
             release_path = staging_dir / ".profiling_job_release"
+            release_path.write_bytes(b"release")
+        elif request_payload.get("operation") == "transformation":
+            release_path = staging_dir / ".transformation_job_release"
+            release_path.write_bytes(b"release")
+        elif request_payload.get("operation") == "impact_preview":
+            release_path = staging_dir / ".impact_preview_job_release"
             release_path.write_bytes(b"release")
         if active_pids is not None and proc.pid is not None:
             active_pids.append(proc.pid)
@@ -210,6 +231,10 @@ def _supervise_worker_json_ipc(
                     if request_payload.get("operation") == "profiling":
                         raise ProfilingCancelledError(
                             "Profiling worker was cancelled before completion."
+                        )
+                    if request_payload.get("operation") in {"transformation", "impact_preview"}:
+                        raise TransformationCancelledError(
+                            "Transformation operation was cancelled before completion."
                         )
                     raise WorkerFailedError("Isolated worker was cancelled by request abort.")
 
@@ -269,6 +294,16 @@ def _supervise_worker_json_ipc(
             raise DataIntegrityError(pub_msg, context=ctx)
         if err_code == "PAYLOAD_TOO_LARGE":
             raise PayloadTooLargeError(pub_msg, context=ctx)
+        if err_code == "STATE_CONFLICT":
+            raise StateConflictError(pub_msg, context=ctx)
+        if err_code == "UNSUPPORTED_OPERATION":
+            raise UnsupportedOperationError(pub_msg, context=ctx)
+        if err_code == "INVALID_TRANSFORMATION_AUTHORIZATION":
+            raise InvalidTransformationAuthorizationError(pub_msg, context=ctx)
+        if err_code == "TRANSFORMATION_INTEGRITY_FAILED":
+            raise TransformationIntegrityFailedError(pub_msg, context=ctx)
+        if err_code == "TRANSFORMATION_CANCELLED":
+            raise TransformationCancelledError(pub_msg, context=ctx)
         if err_code == "PROFILING_RESOURCE_LIMIT_EXCEEDED":
             raise ProfilingResourceLimitError(
                 pub_msg,
@@ -534,6 +569,193 @@ def run_isolated_preview_worker(
         rows=rows,
         truncated_cells=truncated_cells,
         worker_budget_trimmed=worker_trimmed,
+        sampled_peak_rss_bytes=rss_val,
+        duration_ms=duration_ms,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TransformationWorkerOutput:
+    """Validated bounded summary returned by an isolated transformation subprocess."""
+
+    output_representation_version: str
+    output_schema: dict[str, Any]
+    output_schema_fingerprint: str
+    output_byte_size: int
+    output_sha256_hex: str
+    lineage_strategy: str
+    lineage_byte_size: int
+    lineage_sha256_hex: str | None
+    lineage_payload: dict[str, Any] | None
+    disposition: dict[str, int | None]
+    sampled_peak_rss_bytes: int | None
+    duration_ms: float
+
+
+def run_isolated_transformation_worker(
+    *,
+    parquet_path: Path,
+    staging_dir: Path,
+    output_parquet_path: Path,
+    lineage_parquet_path: Path,
+    input_schema: dict[str, Any],
+    configuration: dict[str, Any],
+    input_identity: dict[str, Any],
+    explicit_confirmation: bool,
+    transformation_policy: dict[str, Any],
+    cancel_event: threading.Event | None = None,
+    worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
+    fault_hook: Any | None = None,
+    active_pids: list[int] | None = None,
+) -> TransformationWorkerOutput:
+    """Spawn an isolated supervised subprocess executing one verified transformation."""
+    request_payload = {
+        "operation": "transformation",
+        "protocol_version": "lh_transform_worker_v1",
+        "parquet_path": str(parquet_path),
+        "staging_dir": str(staging_dir),
+        "output_parquet_path": str(output_parquet_path),
+        "lineage_parquet_path": str(lineage_parquet_path),
+        "input_schema": input_schema,
+        "configuration": configuration,
+        "input_identity": input_identity,
+        "explicit_confirmation": explicit_confirmation,
+        "transformation_policy": transformation_policy,
+    }
+    parsed, duration_ms = _supervise_worker_json_ipc(
+        request_payload=request_payload,
+        staging_dir=staging_dir,
+        deadline_seconds=float(transformation_policy["worker_deadline_seconds"]),
+        kill_grace_seconds=float(transformation_policy["worker_kill_grace_seconds"]),
+        polars_max_threads=int(transformation_policy["polars_max_threads"]),
+        max_worker_output_bytes=int(transformation_policy["max_worker_output_bytes"]),
+        cancel_event=cancel_event,
+        worker_module=worker_module,
+        fault_hook=fault_hook,
+        active_pids=active_pids,
+    )
+    if parsed.get("protocol_version") != "lh_transform_worker_v1":
+        raise WorkerFailedError("Transformation worker returned unsupported protocol version.")
+
+    try:
+        out_rep = str(parsed["output_representation_version"])
+        out_schema = parsed["output_schema"]
+        out_schema_fp = str(parsed["output_schema_fingerprint"])
+        out_size = int(parsed["output_byte_size"])
+        out_sha = str(parsed["output_sha256_hex"])
+        lin_strat = str(parsed["lineage_strategy"])
+        lin_size = int(parsed["lineage_byte_size"])
+        lin_sha = (
+            str(parsed["lineage_sha256_hex"])
+            if parsed.get("lineage_sha256_hex") is not None
+            else None
+        )
+        lin_payload = parsed.get("lineage_payload")
+        disp = parsed["disposition"]
+        rss_raw = parsed.get("sampled_peak_rss_bytes")
+        rss_val = (
+            int(rss_raw) if isinstance(rss_raw, int) and not isinstance(rss_raw, bool) else None
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WorkerFailedError("Transformation worker output is missing required fields.") from exc
+
+    if not isinstance(out_schema, dict) or not isinstance(disp, dict):
+        raise WorkerFailedError("Transformation worker output schema or disposition is invalid.")
+    if lin_payload is not None and not isinstance(lin_payload, dict):
+        raise WorkerFailedError("Transformation worker lineage_payload must be a dict or null.")
+
+    return TransformationWorkerOutput(
+        output_representation_version=out_rep,
+        output_schema=out_schema,
+        output_schema_fingerprint=out_schema_fp,
+        output_byte_size=out_size,
+        output_sha256_hex=out_sha,
+        lineage_strategy=lin_strat,
+        lineage_byte_size=lin_size,
+        lineage_sha256_hex=lin_sha,
+        lineage_payload=lin_payload,
+        disposition={
+            str(k): int(v) if isinstance(v, int) and not isinstance(v, bool) else None
+            for k, v in disp.items()
+        },
+        sampled_peak_rss_bytes=rss_val,
+        duration_ms=duration_ms,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ImpactPreviewWorkerOutput:
+    """Validated bounded impact preview summary returned by isolated worker."""
+
+    summary: dict[str, Any]
+    predicted_output_schema: dict[str, Any]
+    execution_identity_fingerprint: str
+    warnings: tuple[str, ...]
+    limitations: tuple[str, ...]
+    sampled_peak_rss_bytes: int | None
+    duration_ms: float
+
+
+def run_isolated_impact_preview_worker(
+    *,
+    parquet_path: Path,
+    staging_dir: Path,
+    input_schema: dict[str, Any],
+    configuration: dict[str, Any],
+    input_identity: dict[str, Any],
+    transformation_policy: dict[str, Any],
+    cancel_event: threading.Event | None = None,
+    worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
+    fault_hook: Any | None = None,
+    active_pids: list[int] | None = None,
+) -> ImpactPreviewWorkerOutput:
+    """Spawn an isolated supervised subprocess computing a read-only impact preview."""
+    request_payload = {
+        "operation": "impact_preview",
+        "protocol_version": "lh_impact_preview_worker_v1",
+        "parquet_path": str(parquet_path),
+        "staging_dir": str(staging_dir),
+        "input_schema": input_schema,
+        "configuration": configuration,
+        "input_identity": input_identity,
+        "transformation_policy": transformation_policy,
+    }
+    parsed, duration_ms = _supervise_worker_json_ipc(
+        request_payload=request_payload,
+        staging_dir=staging_dir,
+        deadline_seconds=float(transformation_policy["worker_deadline_seconds"]),
+        kill_grace_seconds=float(transformation_policy["worker_kill_grace_seconds"]),
+        polars_max_threads=int(transformation_policy["polars_max_threads"]),
+        max_worker_output_bytes=int(transformation_policy["max_worker_output_bytes"]),
+        cancel_event=cancel_event,
+        worker_module=worker_module,
+        fault_hook=fault_hook,
+        active_pids=active_pids,
+    )
+    if parsed.get("protocol_version") != "lh_impact_preview_worker_v1":
+        raise WorkerFailedError("Impact preview worker returned unsupported protocol version.")
+
+    summary = parsed.get("summary")
+    pred_schema = parsed.get("predicted_output_schema")
+    exec_fp = parsed.get("execution_identity_fingerprint")
+    raw_warn = parsed.get("warnings")
+    raw_lim = parsed.get("limitations")
+    rss_raw = parsed.get("sampled_peak_rss_bytes")
+    if (
+        not isinstance(summary, dict)
+        or not isinstance(pred_schema, dict)
+        or not isinstance(exec_fp, str)
+        or not isinstance(raw_warn, list)
+        or not isinstance(raw_lim, list)
+    ):
+        raise WorkerFailedError("Impact preview worker returned malformed payload fields.")
+    rss_val = int(rss_raw) if isinstance(rss_raw, int) and not isinstance(rss_raw, bool) else None
+    return ImpactPreviewWorkerOutput(
+        summary=summary,
+        predicted_output_schema=pred_schema,
+        execution_identity_fingerprint=exec_fp,
+        warnings=tuple(str(w) for w in raw_warn),
+        limitations=tuple(str(lim) for lim in raw_lim),
         sampled_peak_rss_bytes=rss_val,
         duration_ms=duration_ms,
     )

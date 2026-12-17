@@ -492,6 +492,103 @@ class QualityAssessmentPolicy:
             )
 
 
+@dataclass(frozen=True, slots=True)
+class TransformationPolicy:
+    """Bounded worker, artifact, authorization, and pagination policy for Part 3.3.4."""
+
+    max_concurrent_transformations: int = 1
+    max_rows: int = 250_000
+    max_columns: int = 256
+    max_cells: int = 5_000_000
+    max_decoded_utf8_bytes: int = 134_217_728
+    max_output_parquet_bytes: int = 67_108_864
+    max_inline_lineage_rows: int = 4_096
+    max_lineage_bytes: int = 16_777_216
+    max_lineage_parquet_bytes: int = 16_777_216
+    max_canonical_config_bytes: int = 262_144
+    max_request_body_bytes: int = 524_288
+    worker_deadline_seconds: float = 30.0
+    worker_kill_grace_seconds: float = 2.0
+    windows_process_memory_limit_bytes: int | None = 1_073_741_824
+    polars_max_threads: int = 2
+    max_worker_output_bytes: int = 4_194_304
+    authorization_ttl_seconds: int = 600
+    token_version: int = 1
+    max_confirmation_token_length: int = 2_048
+    signing_secret_bytes: int = 32
+    default_history_limit: int = 25
+    max_history_limit: int = 100
+    default_lineage_limit: int = 100
+    max_lineage_limit: int = 500
+    max_response_bytes: int = 1_048_576
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent_transformations != 1:
+            raise InvalidConfigurationError(
+                "max_concurrent_transformations must remain 1 in local foundation mode.",
+            )
+        int_checks = (
+            ("max_rows", self.max_rows, 1, 250_000),
+            ("max_columns", self.max_columns, 1, 256),
+            ("max_cells", self.max_cells, 1, 5_000_000),
+            ("max_decoded_utf8_bytes", self.max_decoded_utf8_bytes, 1_024, 536_870_912),
+            ("max_output_parquet_bytes", self.max_output_parquet_bytes, 1_024, 268_435_456),
+            ("max_inline_lineage_rows", self.max_inline_lineage_rows, 1, 16_384),
+            ("max_lineage_bytes", self.max_lineage_bytes, 1_024, 67_108_864),
+            ("max_lineage_parquet_bytes", self.max_lineage_parquet_bytes, 1_024, 67_108_864),
+            ("max_canonical_config_bytes", self.max_canonical_config_bytes, 1_024, 262_144),
+            ("max_request_body_bytes", self.max_request_body_bytes, 1_024, 1_048_576),
+            ("polars_max_threads", self.polars_max_threads, 1, 16),
+            ("max_worker_output_bytes", self.max_worker_output_bytes, 4_096, 16_777_216),
+            ("authorization_ttl_seconds", self.authorization_ttl_seconds, 1, 86_400),
+            ("token_version", self.token_version, 1, 10),
+            ("max_confirmation_token_length", self.max_confirmation_token_length, 128, 4_096),
+            ("signing_secret_bytes", self.signing_secret_bytes, 32, 128),
+            ("default_history_limit", self.default_history_limit, 1, 100),
+            ("max_history_limit", self.max_history_limit, 1, 100),
+            ("default_lineage_limit", self.default_lineage_limit, 1, 500),
+            ("max_lineage_limit", self.max_lineage_limit, 1, 500),
+            ("max_response_bytes", self.max_response_bytes, 4_096, 1_048_576),
+        )
+        for name, val, min_val, max_val in int_checks:
+            if isinstance(val, bool) or not isinstance(val, int) or not (min_val <= val <= max_val):
+                raise InvalidConfigurationError(
+                    f"TransformationPolicy.{name} must be between {min_val} and {max_val}.",
+                    context={"field": name},
+                )
+        for name, fval, min_f, max_f in (
+            ("worker_deadline_seconds", self.worker_deadline_seconds, 0.1, 600.0),
+            ("worker_kill_grace_seconds", self.worker_kill_grace_seconds, 0.1, 30.0),
+        ):
+            if (
+                isinstance(fval, bool)
+                or not isinstance(fval, (int, float))
+                or not (min_f <= float(fval) <= max_f)
+            ):
+                raise InvalidConfigurationError(
+                    f"TransformationPolicy.{name} must be between {min_f} and {max_f}.",
+                    context={"field": name},
+                )
+        if self.windows_process_memory_limit_bytes is not None:
+            wmem = self.windows_process_memory_limit_bytes
+            if isinstance(wmem, bool) or not isinstance(wmem, int) or wmem < 1_048_576:
+                raise InvalidConfigurationError(
+                    "TransformationPolicy.windows_process_memory_limit_bytes must be >= 1 MiB."
+                )
+        if self.max_canonical_config_bytes > self.max_request_body_bytes:
+            raise InvalidConfigurationError(
+                "max_canonical_config_bytes cannot exceed max_request_body_bytes."
+            )
+        if self.default_history_limit > self.max_history_limit:
+            raise InvalidConfigurationError(
+                "default_history_limit cannot exceed max_history_limit."
+            )
+        if self.default_lineage_limit > self.max_lineage_limit:
+            raise InvalidConfigurationError(
+                "default_lineage_limit cannot exceed max_lineage_limit."
+            )
+
+
 def default_workspace_root(
     *,
     system_name: str | None = None,
@@ -567,6 +664,7 @@ class AppConfig:
     quality_assessment_policy: QualityAssessmentPolicy = field(
         default_factory=QualityAssessmentPolicy
     )
+    transformation_policy: TransformationPolicy = field(default_factory=TransformationPolicy)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workspace_root, Path):
@@ -621,6 +719,7 @@ class AppConfig:
         profiling_policy: StructuralProfilingPolicy | None = None,
         production_profiling_policy: ProductionProfilingPolicy | None = None,
         quality_assessment_policy: QualityAssessmentPolicy | None = None,
+        transformation_policy: TransformationPolicy | None = None,
         env: Mapping[str, str] | None = None,
     ) -> AppConfig:
         """Construct configuration from explicit override, LIGHTHOUSE_WORKSPACE, or OS default."""
@@ -653,6 +752,7 @@ class AppConfig:
                 production_profiling_policy or ProductionProfilingPolicy()
             ),
             quality_assessment_policy=(quality_assessment_policy or QualityAssessmentPolicy()),
+            transformation_policy=(transformation_policy or TransformationPolicy()),
         )
 
     def initialize_workspace(self) -> WorkspaceLayout:

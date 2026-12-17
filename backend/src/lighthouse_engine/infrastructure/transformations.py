@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import polars as pl
 
 from lighthouse_engine.domain.profiling import FIXED_WHITESPACE_CHARACTERS
+from lighthouse_engine.domain.recommendations import (
+    TransformationImpactStatus,
+    TransformationImpactSummary,
+)
 from lighthouse_engine.domain.transformations import (
     SUPPORTED_DATE_MAX_YEAR,
     SUPPORTED_DATE_MIN_YEAR,
@@ -1007,3 +1013,415 @@ def execute_transformation(
         execution_identity=execution_identity,
         duplicate_lineage_evidence=lineage_evidence,
     )
+
+
+def _sha256_and_size(path: Path, *, chunk_size: int = 65_536) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def write_and_verify_typed_parquet(
+    *,
+    expected_frame: pl.DataFrame,
+    expected_schema: TransformationSchema,
+    output_parquet_path: Path,
+    max_output_parquet_bytes: int,
+) -> tuple[int, str]:
+    """Write Zstd typed Parquet output, enforce byte cap, and verify full schema/null parity."""
+    expected_frame.write_parquet(output_parquet_path, compression="zstd")
+    byte_size = output_parquet_path.stat().st_size
+    if byte_size > max_output_parquet_bytes:
+        output_parquet_path.unlink(missing_ok=True)
+        raise PayloadTooLargeError(
+            "Transformed Parquet output exceeds configured maximum byte size.",
+            context={"max_output_parquet_bytes": max_output_parquet_bytes},
+        )
+    if not output_parquet_path.is_file():
+        raise DataIntegrityError("Transformed Parquet output file is missing after write.")
+    try:
+        reopened = pl.read_parquet(output_parquet_path)
+    except Exception as exc:  # noqa: BLE001
+        raise DataIntegrityError("Transformed Parquet output could not be reopened.") from exc
+
+    _validate_physical_frame_schema(
+        reopened,
+        expected_schema,
+        max_rows=DEFAULT_MAX_ROWS,
+        max_columns=DEFAULT_MAX_COLUMNS,
+        max_cells=DEFAULT_MAX_CELLS,
+        error_context="Reopened transformed Parquet output",
+    )
+    if reopened.height != expected_frame.height:
+        raise DataIntegrityError("Reopened Parquet row count disagrees with executed output.")
+    for col in expected_schema.columns:
+        if not reopened.to_series(col.position).equals(
+            expected_frame.to_series(col.position), null_equal=True
+        ):
+            raise DataIntegrityError(
+                "Reopened Parquet output values or null positions disagree with executed output.",
+                context={"position": col.position},
+            )
+    sha256_hex, verified_size = _sha256_and_size(output_parquet_path)
+    if verified_size != byte_size:
+        raise DataIntegrityError("Transformed Parquet file size shifted during verification.")
+    return verified_size, sha256_hex
+
+
+def write_and_verify_sidecar_lineage_parquet(
+    *,
+    input_frame: pl.DataFrame,
+    output_frame: pl.DataFrame,
+    lineage_contract: TransformationLineageContract,
+    evidence: DuplicateLineageEvidence,
+    lineage_parquet_path: Path,
+    max_lineage_parquet_bytes: int,
+) -> tuple[int, str]:
+    """Persist complete 0..N-1 survivor mapping sidecar Parquet and verify reconstructed proof."""
+    retained_df = pl.DataFrame(
+        {
+            "input_ordinal": evidence.retained_ordinals,
+            "role": pl.Series(
+                "role", ["retained"] * evidence.retained_ordinals.len(), dtype=pl.String
+            ),
+            "survivor_input_ordinal": evidence.retained_ordinals.alias("survivor_input_ordinal"),
+        }
+    )
+    rem_df = evidence.removed_to_survivor.select(
+        pl.col("removed_input_ordinal").alias("input_ordinal"),
+        pl.lit("removed", dtype=pl.String).alias("role"),
+        pl.col("survivor_input_ordinal"),
+    )
+    combined = (
+        pl.concat([retained_df, rem_df]).sort("input_ordinal")
+        if rem_df.height > 0
+        else retained_df.sort("input_ordinal")
+    )
+    combined.write_parquet(lineage_parquet_path, compression="zstd")
+    byte_size = lineage_parquet_path.stat().st_size
+    if byte_size > max_lineage_parquet_bytes:
+        lineage_parquet_path.unlink(missing_ok=True)
+        raise PayloadTooLargeError(
+            "Sidecar lineage Parquet artifact exceeds configured byte limit.",
+            context={"max_lineage_parquet_bytes": max_lineage_parquet_bytes},
+        )
+    try:
+        reopened = pl.read_parquet(lineage_parquet_path)
+    except Exception as exc:  # noqa: BLE001
+        raise DataIntegrityError("Sidecar lineage Parquet could not be reopened.") from exc
+
+    if list(reopened.columns) != ["input_ordinal", "role", "survivor_input_ordinal"]:
+        raise DataIntegrityError("Sidecar lineage Parquet schema mismatch.")
+    if reopened.height != input_frame.height:
+        raise DataIntegrityError("Sidecar lineage Parquet row count mismatch.")
+
+    re_retained = reopened.filter(pl.col("role") == "retained")["input_ordinal"].alias(
+        "retained_input_ordinal"
+    )
+    re_removed = reopened.filter(pl.col("role") == "removed").select(
+        pl.col("input_ordinal").alias("removed_input_ordinal"),
+        pl.col("survivor_input_ordinal"),
+    )
+    reconstructed = DuplicateLineageEvidence(
+        retained_ordinals=re_retained,
+        removed_to_survivor=re_removed,
+        estimated_bytes=int(re_retained.estimated_size() + re_removed.estimated_size()),
+        is_inline=False,
+    )
+    verify_duplicate_lineage_evidence(input_frame, output_frame, lineage_contract, reconstructed)
+    sha256_hex, verified_size = _sha256_and_size(lineage_parquet_path)
+    if verified_size != byte_size:
+        raise DataIntegrityError("Sidecar lineage file size shifted during verification.")
+    return verified_size, sha256_hex
+
+
+def _classify_cast_column_failures(
+    frame: pl.DataFrame,
+    *,
+    col_pos: int,
+    params: CastColumnParameters,
+) -> tuple[int, int, int, dict[str, int]]:
+    """Count nulls, convertible rows, and per-reason rejected rows using domain validators."""
+    series = frame.to_series(col_pos)
+    null_rows = int(series.null_count())
+    total_rows = frame.height
+    non_null_rows = total_rows - null_rows
+    if non_null_rows == 0:
+        return null_rows, 0, 0, {}
+
+    counts_df = frame.select(pl.nth(col_pos).alias("_v")).drop_nulls().group_by("_v").len()
+    reason_counts: dict[str, int] = {}
+    convertible_rows = 0
+    rejected_rows = 0
+
+    for raw_val, count_raw in counts_df.iter_rows():
+        cnt = int(count_raw)
+        val_str = raw_val if isinstance(raw_val, str) else str(raw_val)
+        if params.target_type == CastTargetType.INT64:
+            reason = validate_int64_literal(
+                val_str,
+                allow_plus_sign=params.allow_plus_sign,
+                allow_negative_zero=params.allow_negative_zero,
+            )
+        elif params.target_type == CastTargetType.DECIMAL:
+            assert params.precision is not None and params.scale is not None
+            reason = validate_decimal_literal(
+                val_str, precision=params.precision, scale=params.scale
+            )
+        elif params.target_type == CastTargetType.BOOLEAN:
+            reason = validate_boolean_literal(
+                val_str,
+                true_tokens=frozenset(params.true_tokens or ()),
+                false_tokens=frozenset(params.false_tokens or ()),
+            )
+        else:
+            assert params.date_format is not None
+            reason = validate_date_literal(val_str, date_format=params.date_format)
+
+        if reason is None:
+            convertible_rows += cnt
+        else:
+            rejected_rows += cnt
+            rkey = reason.value
+            reason_counts[rkey] = reason_counts.get(rkey, 0) + cnt
+
+    return null_rows, convertible_rows, rejected_rows, dict(sorted(reason_counts.items()))
+
+
+def simulate_transformation_impact(
+    frame: pl.DataFrame,
+    *,
+    input_schema: TransformationSchema,
+    configuration: TransformationConfiguration,
+    input_identity: TransformationInputIdentity,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    max_columns: int = DEFAULT_MAX_COLUMNS,
+    max_cells: int = DEFAULT_MAX_CELLS,
+    max_decoded_utf8_bytes: int = DEFAULT_MAX_DECODED_UTF8_BYTES,
+    max_inline_lineage_rows: int = DEFAULT_MAX_INLINE_LINEAGE_ROWS,
+    max_lineage_bytes: int = DEFAULT_MAX_LINEAGE_BYTES,
+) -> tuple[
+    TransformationImpactSummary,
+    TransformationSchema,
+    str,
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    """Simulate one Part 3.3 transformation read-only using authoritative Polars logic."""
+    if not isinstance(frame, pl.DataFrame):
+        raise InvalidInputError("frame must be an eager Polars DataFrame.")
+    if not isinstance(input_schema, TransformationSchema):
+        raise InvalidInputError("input_schema must be a validated TransformationSchema.")
+    if not isinstance(configuration, TransformationConfiguration):
+        raise InvalidInputError("configuration must be a validated TransformationConfiguration.")
+    if not isinstance(input_identity, TransformationInputIdentity):
+        raise InvalidInputError("input_identity must be a validated TransformationInputIdentity.")
+
+    binding = TransformationAuthorizationBinding.create(
+        input_identity=input_identity,
+        configuration=configuration,
+        explicit_confirmation=True,
+    )
+    warnings: list[str] = []
+    limitations: list[str] = [
+        "Read-only simulation only: no derived artifacts were created, no execution record was "
+        "written, and no manual authorization token was issued or consumed."
+    ]
+    predicted_schema = validate_and_predict_output_schema(configuration, input_schema)
+    exec_identity = TransformationExecutionIdentity.for_input_and_config(
+        input_identity=input_identity,
+        configuration=configuration,
+    ).fingerprint()
+
+    try:
+        tx_res = execute_transformation(
+            frame,
+            input_schema=input_schema,
+            configuration=configuration,
+            input_identity=input_identity,
+            authorization_binding=binding,
+            max_rows=max_rows,
+            max_columns=max_columns,
+            max_cells=max_cells,
+            max_decoded_utf8_bytes=max_decoded_utf8_bytes,
+            max_inline_lineage_rows=max_inline_lineage_rows,
+            max_lineage_bytes=max_lineage_bytes,
+        )
+    except DataIntegrityError as exc:
+        if configuration.operation != TransformationOperationId.CAST_COLUMN or not isinstance(
+            exc.context, dict
+        ):
+            raise
+        reason_raw = exc.context.get("reason")
+        if reason_raw not in frozenset(r.value for r in TransformationFailureReason):
+            raise
+
+        params = configuration.parameters
+        assert isinstance(params, CastColumnParameters)
+        target_col = input_schema.column_by_name(params.column)
+        assert target_col is not None
+        null_rows, convertible_rows, rejected_rows, reason_counts = _classify_cast_column_failures(
+            frame,
+            col_pos=target_col.position,
+            params=params,
+        )
+        expected_failures = exc.context.get("failure_count")
+        if rejected_rows < 1 or (
+            isinstance(expected_failures, int) and rejected_rows != expected_failures
+        ):
+            raise DataIntegrityError(
+                "Preview failure classification disagreed with strict transformation validator."
+            ) from exc
+
+        warnings.append(
+            f"All-or-nothing cast_column to {params.target_type.value} would fail on "
+            f"{rejected_rows} of {frame.height} rows; execution is blocked without normalization."
+        )
+        limitations.append(
+            "Strict cast execution rejects partial conversions and produces zero persisted output "
+            "rows on failure."
+        )
+        summary = TransformationImpactSummary(
+            status=TransformationImpactStatus.BLOCKED_CONVERSION_FAILURE,
+            operation=configuration.operation,
+            will_succeed_execution=False,
+            preview_completed=True,
+            input_row_count=frame.height,
+            expected_output_row_count=None,
+            removed_row_count=0,
+            affected_row_count=rejected_rows + convertible_rows,
+            changed_row_count=0,
+            unchanged_row_count=frame.height,
+            rejected_row_count=rejected_rows,
+            convertible_row_count=convertible_rows,
+            null_row_count=null_rows,
+            changed_cell_count=0,
+            changed_column_count=0,
+            failure_reason_counts=reason_counts,
+        )
+        return (
+            summary,
+            predicted_schema,
+            exec_identity,
+            tuple(warnings),
+            tuple(limitations),
+        )
+
+    disp = tx_res.disposition_summary
+    n_in = disp.input_row_count
+    n_out = disp.output_row_count
+    n_rem = disp.removed_row_count
+    null_rows_out: int | None = None
+    convertible_out = 0
+
+    if configuration.operation == TransformationOperationId.RENAME_COLUMNS:
+        affected = 0
+        changed_rows = 0
+        unchanged = n_in
+        changed_cells = 0
+        if (disp.changed_column_count or 0) == 0:
+            warnings.append("No column names differ from the canonical input schema.")
+    elif configuration.operation == TransformationOperationId.REMOVE_EXACT_DUPLICATES:
+        affected = n_rem
+        changed_rows = 0
+        unchanged = disp.retained_row_count
+        changed_cells = 0
+        if n_rem == 0:
+            warnings.append(
+                "Zero exact duplicate rows were detected; output matches input row count."
+            )
+        limitations.append(
+            "Deduplication removes only identical full rows preserving the first occurrence; "
+            "same-key records with conflicting field values remain preserved."
+        )
+    elif configuration.operation == TransformationOperationId.CAST_COLUMN:
+        params = configuration.parameters
+        assert isinstance(params, CastColumnParameters)
+        target_col = input_schema.column_by_name(params.column)
+        assert target_col is not None
+        null_rows_out = int(frame.to_series(target_col.position).null_count())
+        converted = int(disp.changed_cell_count or 0)
+        affected = converted
+        changed_rows = converted
+        unchanged = n_in - converted
+        convertible_out = converted
+        changed_cells = converted
+        if params.target_type == CastTargetType.BOOLEAN:
+            limitations.append(
+                "Boolean conversion matched exact configured true_tokens/false_tokens literals."
+            )
+        elif params.target_type == CastTargetType.DATE and params.date_format in {
+            ExplicitDateFormat.DMY_SLASH,
+            ExplicitDateFormat.MDY_SLASH,
+        }:
+            warnings.append(
+                f"Slash-date parsing used explicit '{params.date_format.value}'; verify incoming "
+                "date order remains consistent across future snapshots."
+            )
+    else:
+        changed_rows = int(disp.affected_row_count or 0)
+        affected = changed_rows
+        unchanged = n_in - changed_rows
+        changed_cells = int(disp.changed_cell_count or 0)
+        if changed_rows == 0:
+            warnings.append("No cells matched the transformation criteria; output is unchanged.")
+
+    if n_in == 0:
+        warnings.append("Input materialization contains 0 rows.")
+
+    summary = TransformationImpactSummary(
+        status=TransformationImpactStatus.EXECUTABLE_VERIFIED,
+        operation=configuration.operation,
+        will_succeed_execution=True,
+        preview_completed=True,
+        input_row_count=n_in,
+        expected_output_row_count=n_out,
+        removed_row_count=n_rem,
+        affected_row_count=affected,
+        changed_row_count=changed_rows,
+        unchanged_row_count=unchanged,
+        rejected_row_count=0,
+        convertible_row_count=convertible_out,
+        null_row_count=null_rows_out,
+        changed_cell_count=changed_cells,
+        changed_column_count=disp.changed_column_count,
+        failure_reason_counts={},
+    )
+    return (
+        summary,
+        tx_res.output_schema,
+        tx_res.execution_identity.fingerprint(),
+        tuple(warnings),
+        tuple(limitations),
+    )
+
+
+def read_verified_sidecar_lineage_page(
+    lineage_parquet_path: Path,
+    *,
+    offset: int,
+    limit: int,
+    role_filter: str | None = None,
+) -> tuple[int, int, list[dict[str, object]]]:
+    """Read bounded sorted slice from an already Level-2 verified sidecar lineage Parquet."""
+    lf = pl.scan_parquet(lineage_parquet_path)
+    unfiltered_total = int(lf.select(pl.len()).collect().item())
+    filtered = lf.filter(pl.col("role") == role_filter) if role_filter is not None else lf
+    total_count = int(filtered.select(pl.len()).collect().item())
+    page_df = filtered.sort("input_ordinal").slice(offset, limit).collect()
+    items: list[dict[str, object]] = [
+        {
+            "input_ordinal": int(inp),
+            "role": str(role),
+            "survivor_input_ordinal": int(surv),
+        }
+        for inp, role, surv in page_df.iter_rows()
+    ]
+    return unfiltered_total, total_count, items

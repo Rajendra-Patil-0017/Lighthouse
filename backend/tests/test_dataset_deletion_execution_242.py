@@ -1160,7 +1160,7 @@ def test_alembic_migration_populated_upgrade_constraints_and_safe_downgrade(tmp_
 
     # Upgrade to head -> existing records intact, FK enabled, constraints active
     head = upgrade_database_to_head(db_path)
-    assert head == "a7b8c9d0e1f2"
+    assert head == "b8c9d0e1f2a3"
     eng_new = create_sqlite_engine(db_path)
     try:
         with eng_new.connect() as conn:
@@ -1222,7 +1222,7 @@ def test_alembic_migration_populated_upgrade_constraints_and_safe_downgrade(tmp_
     finally:
         dispose_engine(eng_after_down)
 
-    assert upgrade_database_to_head(db_path) == "a7b8c9d0e1f2"
+    assert upgrade_database_to_head(db_path) == "b8c9d0e1f2a3"
 
 
 @pytest.mark.parametrize(

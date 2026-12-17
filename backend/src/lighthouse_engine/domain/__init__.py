@@ -7,6 +7,7 @@ from lighthouse_engine.domain.identifiers import (
     ExecutionId,
     PipelineId,
     PipelineVersionId,
+    RecommendationSetId,
     SnapshotId,
     validate_opaque_id,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "PipelineVersionRef",
     "SnapshotId",
     "ProfilingCoverage",
+    "RecommendationSetId",
     "SourceSnapshotRef",
     "StructuralProfileResult",
     "StructuralProfilingConfiguration",

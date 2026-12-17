@@ -31,6 +31,8 @@ from lighthouse_engine.infrastructure.database.models import (
     ProfilingRecordORM,
     QualityAssessmentRecordORM,
     SourceSnapshotORM,
+    TransformationAuthorizationConsumptionORM,
+    TransformationExecutionORM,
 )
 from lighthouse_engine.infrastructure.database.repositories import (
     ArtifactRecord,
@@ -703,6 +705,8 @@ class DatasetDeletionDependencyBundle:
     same_content_other_dataset_artifact_count: int
     profile_ids: tuple[str, ...] = ()
     quality_assessment_ids: tuple[str, ...] = ()
+    transformation_execution_ids: tuple[str, ...] = ()
+    transformation_auth_count: int = 0
 
 
 def _chunked_values(values: Sequence[str], size: int = 400) -> list[list[str]]:
@@ -1108,6 +1112,108 @@ def discover_dataset_deletion_dependencies_tx(
                 )
                 break
 
+        tx_rows = list(
+            session.scalars(
+                select(TransformationExecutionORM)
+                .where(TransformationExecutionORM.dataset_id == ds_str)
+                .order_by(TransformationExecutionORM.id.asc())
+                .limit(max_dependency_records + 1)
+            ).all()
+        )
+        tx_ids = [str(row.id) for row in tx_rows]
+        _raise_if_dependency_limit_exceeded(
+            len(artifact_map)
+            + len(snapshot_map)
+            + len(ingestion_map)
+            + len(mat_map)
+            + len(profile_ids)
+            + len(qa_ids)
+            + len(tx_ids),
+            max_dependency_records,
+        )
+        for tx_row in tx_rows:
+            if tx_row.status == "running":
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="ACTIVE_TRANSFORMATION_RUNNING",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=("An active transformation execution is running for this dataset."),
+                        entity_type="transformation_execution",
+                    )
+                )
+            if (
+                tx_row.source_snapshot_id not in snapshot_map
+                or tx_row.materialization_id not in mat_map
+                or tx_row.input_artifact_id not in artifact_map
+                or (
+                    tx_row.output_artifact_id is not None
+                    and tx_row.output_artifact_id not in artifact_map
+                )
+                or (
+                    tx_row.lineage_artifact_id is not None
+                    and tx_row.lineage_artifact_id not in artifact_map
+                )
+            ):
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="BROKEN_TRANSFORMATION_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Transformation execution record references missing dataset-owned "
+                            "metadata."
+                        ),
+                        entity_type="transformation_execution",
+                    )
+                )
+
+        cross_tx_found = False
+        for chunk in _chunked_values(sorted(mat_map.keys())):
+            cross_tx = session.scalar(
+                select(TransformationExecutionORM.id).where(
+                    TransformationExecutionORM.dataset_id != ds_str,
+                    TransformationExecutionORM.materialization_id.in_(chunk),
+                )
+            )
+            if cross_tx is not None:
+                cross_tx_found = True
+                break
+        if not cross_tx_found:
+            for chunk in _chunked_values(sorted(artifact_map.keys())):
+                cross_tx = session.scalar(
+                    select(TransformationExecutionORM.id).where(
+                        TransformationExecutionORM.dataset_id != ds_str,
+                        or_(
+                            TransformationExecutionORM.input_artifact_id.in_(chunk),
+                            TransformationExecutionORM.output_artifact_id.in_(chunk),
+                            TransformationExecutionORM.lineage_artifact_id.in_(chunk),
+                        ),
+                    )
+                )
+                if cross_tx is not None:
+                    cross_tx_found = True
+                    break
+        if cross_tx_found:
+            db_blockers.append(
+                DeletionPlanIssue(
+                    code="CROSS_DATASET_TRANSFORMATION_REFERENCE",
+                    severity=DeletionIssueSeverity.BLOCKER,
+                    message=(
+                        "Another dataset's transformation execution references this dataset's "
+                        "records."
+                    ),
+                    entity_type="transformation_execution",
+                )
+            )
+
+        tx_auth_count = int(
+            session.scalar(
+                select(
+                    func.count(TransformationAuthorizationConsumptionORM.auth_nonce_sha256)
+                ).where(TransformationAuthorizationConsumptionORM.dataset_id == ds_str)
+            )
+            or 0
+        )
+
         return DatasetDeletionDependencyBundle(
             dataset=dataset,
             source_snapshots=tuple(sorted(snapshot_map.values(), key=lambda s: str(s.id))),
@@ -1118,4 +1224,6 @@ def discover_dataset_deletion_dependencies_tx(
             same_content_other_dataset_artifact_count=same_content_other_count,
             profile_ids=tuple(sorted(profile_ids)),
             quality_assessment_ids=tuple(sorted(qa_ids)),
+            transformation_execution_ids=tuple(sorted(tx_ids)),
+            transformation_auth_count=tx_auth_count,
         )

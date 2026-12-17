@@ -72,6 +72,14 @@ class ErrorCode(StrEnum):
     QUALITY_ASSESSMENT_CANCELLED = "QUALITY_ASSESSMENT_CANCELLED"
     QUALITY_ASSESSMENT_INTEGRITY_FAILED = "QUALITY_ASSESSMENT_INTEGRITY_FAILED"
 
+    # Part 3.3.4 production safe transformations
+    TRANSFORMATION_BUSY = "TRANSFORMATION_BUSY"
+    TRANSFORMATION_CANCELLED = "TRANSFORMATION_CANCELLED"
+    INVALID_TRANSFORMATION_AUTHORIZATION = "INVALID_TRANSFORMATION_AUTHORIZATION"
+    TRANSFORMATION_AUTHORIZATION_CONSUMED = "TRANSFORMATION_AUTHORIZATION_CONSUMED"
+    STALE_TRANSFORMATION_PLAN = "STALE_TRANSFORMATION_PLAN"
+    TRANSFORMATION_INTEGRITY_FAILED = "TRANSFORMATION_INTEGRITY_FAILED"
+
 
 class LighthouseError(Exception):
     """Base application error separating public safe payloads from internal detail."""
@@ -377,3 +385,39 @@ class QualityAssessmentIntegrityFailedError(LighthouseError):
     """Raised when persisted quality assessment records fail integrity or contract checks."""
 
     default_code = ErrorCode.QUALITY_ASSESSMENT_INTEGRITY_FAILED
+
+
+class TransformationBusyError(LighthouseError):
+    """Raised when another active workspace operation blocks transformation execution."""
+
+    default_code = ErrorCode.TRANSFORMATION_BUSY
+
+
+class TransformationCancelledError(LighthouseError):
+    """Raised when a running transformation worker is cancelled before commit."""
+
+    default_code = ErrorCode.TRANSFORMATION_CANCELLED
+
+
+class InvalidTransformationAuthorizationError(LighthouseError):
+    """Raised when a transformation confirmation token or explicit confirmation is invalid."""
+
+    default_code = ErrorCode.INVALID_TRANSFORMATION_AUTHORIZATION
+
+
+class TransformationAuthorizationConsumedError(LighthouseError):
+    """Raised when a single-use transformation authorization nonce was already consumed."""
+
+    default_code = ErrorCode.TRANSFORMATION_AUTHORIZATION_CONSUMED
+
+
+class StaleTransformationPlanError(LighthouseError):
+    """Raised when dataset/input/schema state changed after transformation authorization."""
+
+    default_code = ErrorCode.STALE_TRANSFORMATION_PLAN
+
+
+class TransformationIntegrityFailedError(LighthouseError):
+    """Raised when persisted transformation metadata, output Parquet, or lineage fails checks."""
+
+    default_code = ErrorCode.TRANSFORMATION_INTEGRITY_FAILED

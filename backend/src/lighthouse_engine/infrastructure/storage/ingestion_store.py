@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import errno
 import hashlib
 import json
@@ -22,6 +23,7 @@ from lighthouse_engine.domain.deletion import ArtifactOwnershipCheck, ArtifactSa
 from lighthouse_engine.domain.identifiers import (
     ArtifactId,
     DatasetId,
+    ExecutionId,
     IngestionId,
     MaterializationId,
     SnapshotId,
@@ -50,11 +52,14 @@ from lighthouse_engine.infrastructure.database import (
     get_materialization_detail_bundle_tx,
     list_committed_canonical_artifacts_tx,
     list_committed_materializations_with_artifacts_tx,
+    list_committed_processed_output_artifacts_tx,
     list_committed_snapshot_artifacts_tx,
     list_committed_snapshots_with_artifacts_tx,
     list_incomplete_deletion_operations_tx,
+    list_running_transformation_executions_tx,
     lookup_committed_artifact_tx,
     lookup_committed_snapshot_bundle_tx,
+    mark_transformation_failed_tx,
 )
 from lighthouse_engine.infrastructure.paths import ensure_safe_relative_path, resolve_contained_path
 from lighthouse_engine.infrastructure.storage.artifacts import (
@@ -831,6 +836,203 @@ class StagedMaterializationWorkspace:
             shutil.rmtree(self.staging_dir_abs, ignore_errors=True)
 
 
+class StagedTransformationWorkspace:
+    """Exclusive staging & multi-artifact publication workspace for Part 3.3.4 transformations."""
+
+    def __init__(
+        self,
+        layout: WorkspaceLayout,
+        *,
+        execution_id: ExecutionId,
+        policy: IngestionPolicy,
+    ) -> None:
+        self.layout = layout
+        self.execution_id = execution_id
+        self.policy = policy
+        prefix = f"tx_{execution_id.value}"
+        self.staging_dir_rel = ensure_safe_relative_path(f"staging/{prefix}")
+        self.input_parquet_rel = ensure_safe_relative_path(f"staging/{prefix}/input.parquet")
+        self.output_parquet_rel = ensure_safe_relative_path(f"staging/{prefix}/output.parquet")
+        self.lineage_parquet_rel = ensure_safe_relative_path(f"staging/{prefix}/lineage.parquet")
+        self.manifest_rel = ensure_safe_relative_path(f"staging/{prefix}/{MANIFEST_FILENAME}")
+        self.staging_dir_abs: Path | None = None
+        self.input_parquet_abs: Path | None = None
+        self.output_parquet_abs: Path | None = None
+        self.lineage_parquet_abs: Path | None = None
+        self.published_entries: list[tuple[Path, str, int, Path]] = []
+        self.final_files_abs: list[Path] = []
+        self.sqlite_committed: bool = False
+        self.preserve_artifact_on_ambiguous_commit: bool = False
+
+    def __enter__(self) -> StagedTransformationWorkspace:
+        self.layout.staging_dir.mkdir(parents=True, exist_ok=True)
+        stage_dir = resolve_owned_artifact_path(self.layout, self.staging_dir_rel)
+        try:
+            stage_dir.mkdir(exist_ok=False)
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not reserve transformation staging directory.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        self.staging_dir_abs = stage_dir
+        self.input_parquet_abs = resolve_owned_artifact_path(self.layout, self.input_parquet_rel)
+        self.output_parquet_abs = resolve_owned_artifact_path(self.layout, self.output_parquet_rel)
+        self.lineage_parquet_abs = resolve_owned_artifact_path(
+            self.layout, self.lineage_parquet_rel
+        )
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if not self.sqlite_committed and not self.preserve_artifact_on_ambiguous_commit:
+            self.rollback_uncommitted_files()
+
+    def prepare_verified_input(
+        self,
+        *,
+        derived_artifact_relpath: str,
+        expected_sha256: str,
+        expected_byte_size: int,
+    ) -> Path:
+        if self.staging_dir_abs is None or self.input_parquet_abs is None:
+            raise StorageWriteFailedError("Transformation staging workspace is not open.")
+        check_disk_headroom(
+            self.staging_dir_abs,
+            required_additional_bytes=expected_byte_size * 2,
+            policy=self.policy,
+        )
+        copy_verified_file_to_destination(
+            self.layout.root,
+            derived_artifact_relpath,
+            destination_path=self.input_parquet_abs,
+            expected_sha256=expected_sha256,
+            expected_byte_size=expected_byte_size,
+            chunk_size=self.policy.stream_chunk_bytes,
+        )
+        return self.input_parquet_abs
+
+    def write_ownership_manifest(
+        self,
+        *,
+        dataset_id: DatasetId,
+        output_artifact_id: ArtifactId,
+        output_sha256_hex: str,
+        output_byte_size: int,
+        lineage_artifact_id: ArtifactId | None,
+        lineage_sha256_hex: str | None,
+        lineage_byte_size: int,
+    ) -> tuple[Path, Path | None]:
+        if self.output_parquet_abs is None or self.lineage_parquet_abs is None:
+            raise StorageWriteFailedError("Transformation workspace is not open.")
+
+        out_rel = build_owned_artifact_relative_path(
+            ArtifactCategory.PROCESSED_OUTPUT,
+            dataset_id=dataset_id,
+            artifact_id=output_artifact_id,
+            extension="parquet",
+            execution_id=self.execution_id,
+        )
+        entries: list[tuple[Path, str, int, Path]] = [
+            (self.output_parquet_abs, output_sha256_hex, output_byte_size, out_rel)
+        ]
+        manifest_items: list[dict[str, Any]] = [
+            {
+                "artifact_id": output_artifact_id.value,
+                "final_relpath": out_rel.as_posix(),
+                "sha256_hex": output_sha256_hex,
+                "byte_size": output_byte_size,
+            }
+        ]
+        lin_rel: Path | None = None
+        if lineage_artifact_id is not None and lineage_sha256_hex is not None:
+            lin_rel = build_owned_artifact_relative_path(
+                ArtifactCategory.PROCESSED_OUTPUT,
+                dataset_id=dataset_id,
+                artifact_id=lineage_artifact_id,
+                extension="parquet",
+                execution_id=self.execution_id,
+            )
+            entries.append(
+                (self.lineage_parquet_abs, lineage_sha256_hex, lineage_byte_size, lin_rel)
+            )
+            manifest_items.append(
+                {
+                    "artifact_id": lineage_artifact_id.value,
+                    "final_relpath": lin_rel.as_posix(),
+                    "sha256_hex": lineage_sha256_hex,
+                    "byte_size": lineage_byte_size,
+                }
+            )
+        self.published_entries = entries
+
+        manifest_abs = resolve_owned_artifact_path(self.layout, self.manifest_rel)
+        payload = json.dumps(
+            {
+                "operation_type": "transformation",
+                "execution_id": self.execution_id.value,
+                "dataset_id": dataset_id.value,
+                "artifacts": manifest_items,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        try:
+            fd = os.open(manifest_abs, flags, 0o600)
+            try:
+                _write_all_fd(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not write transformation ownership manifest.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        return out_rel, lin_rel
+
+    def publish_outputs(self, *, fault_hook: Any | None = None) -> None:
+        if not self.published_entries:
+            raise StorageWriteFailedError(
+                "Transformation ownership manifest missing before publish."
+            )
+        for idx, (staged_abs, sha256_hex, byte_size, final_rel) in enumerate(
+            self.published_entries
+        ):
+            if idx == 1 and callable(fault_hook):
+                fault_hook("between_output_and_lineage_publication")
+            final_target = publish_staged_file_exclusively(
+                layout=self.layout,
+                staged_file_abs=staged_abs,
+                final_rel=final_rel,
+                byte_size=byte_size,
+                sha256_hex=sha256_hex,
+                policy=self.policy,
+                on_target_reserved=lambda p: self.final_files_abs.append(p),
+            )
+            if final_target not in self.final_files_abs:
+                self.final_files_abs.append(final_target)
+
+    def cleanup_after_commit(self) -> None:
+        if self.staging_dir_abs is not None and self.staging_dir_abs.exists():
+            shutil.rmtree(self.staging_dir_abs, ignore_errors=True)
+
+    def rollback_uncommitted_files(self) -> None:
+        if self.sqlite_committed or self.preserve_artifact_on_ambiguous_commit:
+            return
+        for path in self.final_files_abs:
+            if path.exists():
+                try:
+                    path.unlink()
+                    if not any(path.parent.iterdir()):
+                        path.parent.rmdir()
+                except OSError:
+                    pass
+        if self.staging_dir_abs is not None and self.staging_dir_abs.exists():
+            shutil.rmtree(self.staging_dir_abs, ignore_errors=True)
+
+
 @dataclass(frozen=True, slots=True)
 class ReconciliationReport:
     """Summary of idempotent interrupted-ingestion reconciliation."""
@@ -886,7 +1088,14 @@ def reconcile_workspace_ingestion(
     has_incomplete_deletions = session_factory is not None and bool(
         list_incomplete_deletion_operations_tx(session_factory)
     )
-    if not layout.staging_dir.is_dir() and not has_incomplete_deletions:
+    has_running_transformations = session_factory is not None and bool(
+        list_running_transformation_executions_tx(session_factory)
+    )
+    if (
+        not layout.staging_dir.is_dir()
+        and not has_incomplete_deletions
+        and not has_running_transformations
+    ):
         return ReconciliationReport(
             skipped_busy=False,
             cleaned_staging_dirs=0,
@@ -934,6 +1143,7 @@ def reconcile_workspace_ingestion(
                     entry.name.startswith("ingest_")
                     or entry.name.startswith("mat_")
                     or entry.name.startswith("prv_")
+                    or entry.name.startswith("tx_")
                 ):
                     continue
                 if entry.is_symlink() or entry.is_junction():
@@ -949,46 +1159,92 @@ def reconcile_workspace_ingestion(
                 )
 
                 if manifest is not None and session_factory is not None:
-                    art_id_raw = manifest.get("artifact_id") or manifest.get("derived_artifact_id")
-                    final_rel_raw = manifest.get("final_relpath")
-                    if isinstance(art_id_raw, str) and isinstance(final_rel_raw, str):
-                        committed = lookup_committed_artifact_tx(
-                            session_factory, ArtifactId(art_id_raw)
-                        )
-                        if committed is None:
-                            # Crashed before SQLite commit -> clean only owned unreferenced target
-                            try:
-                                target = resolve_contained_path(layout.root, final_rel_raw)
-                                if target.is_file():
-                                    target.unlink()
-                                    cleaned_uncommitted += 1
-                                    try:
-                                        if not any(target.parent.iterdir()):
-                                            target.parent.rmdir()
-                                    except OSError:
-                                        pass
-                            except Exception:  # noqa: BLE001
-                                integrity_failures.append(art_id_raw)
-                        else:
-                            # Crashed after commit before cleanup -> verify artifact & clean
-                            res = verify_file_integrity(
-                                layout.root,
-                                committed.relative_path,
-                                expected_sha256=committed.sha256_hex,
-                                expected_byte_size=committed.byte_size,
+                    items_raw = manifest.get("artifacts")
+                    if isinstance(items_raw, list):
+                        pairs = [
+                            (item.get("artifact_id"), item.get("final_relpath"))
+                            for item in items_raw
+                            if isinstance(item, dict)
+                        ]
+                    else:
+                        pairs = [
+                            (
+                                manifest.get("artifact_id") or manifest.get("derived_artifact_id"),
+                                manifest.get("final_relpath"),
                             )
-                            if res.status != IntegrityStatus.VALID:
-                                integrity_failures.append(committed.id.value)
-                            cleaned_remnants += 1
+                        ]
+                    for art_id_raw, final_rel_raw in pairs:
+                        if isinstance(art_id_raw, str) and isinstance(final_rel_raw, str):
+                            committed = lookup_committed_artifact_tx(
+                                session_factory, ArtifactId(art_id_raw)
+                            )
+                            if committed is None:
+                                # Crashed before commit -> clean owned unreferenced target
+                                try:
+                                    target = resolve_contained_path(layout.root, final_rel_raw)
+                                    if target.is_file():
+                                        target.unlink()
+                                        cleaned_uncommitted += 1
+                                        try:
+                                            if not any(target.parent.iterdir()):
+                                                target.parent.rmdir()
+                                        except OSError:
+                                            pass
+                                except Exception:  # noqa: BLE001
+                                    integrity_failures.append(art_id_raw)
+                            else:
+                                # Crashed after commit before cleanup -> verify artifact & clean
+                                res = verify_file_integrity(
+                                    layout.root,
+                                    committed.relative_path,
+                                    expected_sha256=committed.sha256_hex,
+                                    expected_byte_size=committed.byte_size,
+                                )
+                                if res.status != IntegrityStatus.VALID:
+                                    integrity_failures.append(committed.id.value)
+                                cleaned_remnants += 1
+
+                if entry.name.startswith("tx_") and session_factory is not None:
+                    raw_exec_id = (
+                        str(manifest.get("execution_id"))
+                        if isinstance(manifest, dict) and manifest.get("execution_id")
+                        else entry.name.removeprefix("tx_")
+                    )
+                    try:
+                        mark_transformation_failed_tx(
+                            session_factory,
+                            execution_id=ExecutionId(raw_exec_id),
+                            error_code="WORKER_FAILED",
+                            error_detail_json=None,
+                            completed_at_utc=dt.datetime.now(dt.UTC),
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
 
                 shutil.rmtree(entry, ignore_errors=True)
                 cleaned_staging += 1
 
-        # Verify committed source snapshots and derived canonical artifacts cleanly
+        # Reconcile any orphaned RUNNING transformation attempts without active workers.
         if session_factory is not None:
-            committed_artifacts = list_committed_snapshot_artifacts_tx(
-                session_factory
-            ) + list_committed_canonical_artifacts_tx(session_factory)
+            for running_tx in list_running_transformation_executions_tx(session_factory):
+                stage_dir = layout.staging_dir / f"tx_{running_tx.id.value}"
+                if _is_worker_lock_active(stage_dir / ".worker.lock"):
+                    continue
+                mark_transformation_failed_tx(
+                    session_factory,
+                    execution_id=running_tx.id,
+                    error_code="WORKER_FAILED",
+                    error_detail_json=None,
+                    completed_at_utc=dt.datetime.now(dt.UTC),
+                )
+
+        # Verify committed source snapshots, canonical, and processed_output artifacts cleanly
+        if session_factory is not None:
+            committed_artifacts = (
+                list_committed_snapshot_artifacts_tx(session_factory)
+                + list_committed_canonical_artifacts_tx(session_factory)
+                + list_committed_processed_output_artifacts_tx(session_factory)
+            )
             for art in committed_artifacts:
                 if art.id.value in integrity_failures:
                     continue

@@ -57,14 +57,14 @@ Lighthouse is an **early-stage (`0.1.0.dev0`) active project**, progressing thro
   - **Preservation-First Connectors (`2.2`)**: Read-only structure inspection (`GET /api/v1/source-snapshots/{snapshot_id}/connector-info`) and supervised subprocess materialization (`POST /api/v1/source-snapshots/{snapshot_id}/materialize`) producing canonical nullable-`String` Zstd Parquet artifacts.
   - **Dataset Management & Bounded Previews (`2.3.1–2.3.3`)**: Keyset-paginated dataset, snapshot, and materialization metadata APIs, ordered schema retrieval, and Level 2 SHA-256 verified Parquet row previews (`GET /api/v1/materializations/{materialization_id}/preview`) with UTF-8 boundary truncation, source-row provenance, and a `1 MiB` response budget.
   - **Dataset Deletion Lifecycle (`2.4.1–2.4.3`)**: Non-destructive dependency discovery and ownership validation (`GET /deletion-plan`), HMAC confirmation tokens (`POST /deletion-authorization`), and crash-safe durable-journal deletion (`POST /deletion-execution`). *(Windows scope accepted with documented warning; real-POSIX hard-link interruption platform test pending on Linux/macOS.)*
-- **Phase 3 (`Parts 3.1–3.3.3` — Profiling, Quality Assessment & Transformations)**:
+- **Phase 3 (`Parts 3.1–3.3.4` — Profiling, Quality Assessment & Transformations)**:
   - **Data Profiling Engine (`3.1.1–3.1.4`)**: Supervised manual full-dataset structural completeness, missing-marker observation, semantic/numeric/date/length evidence, exact cardinality/duplicate-row metrics, and SQLite profile persistence (`polars_full_extended_aggregate_v2`).
   - **Data Quality Assessment (`3.2.1–3.2.3`, accepted for Windows scope)**: `71`-metric controlled built-in registry (`quality_metric_registry_v1`), deterministic expectation evaluator (`evaluate_quality_assessment` with exact `int`/`Fraction` comparisons across `eq`/`ne`/`gt`/`gte`/`lt`/`lte`), immutable SQLite persistence (Alembic revision `a7b8c9d0e1f2`), Level 2 verification, bounded observation/outcome pagination APIs, and deletion integration.
-  - **Safe Transformation Foundation & Execution (`3.3.1`–`3.3.3`, COMPLETE — accepted with documented Windows development scope warnings)**: Versioned six-operation registry (`rename_columns`, `trim_whitespace`, `replace_values`, `normalize_missing_values`, `cast_column`, `remove_exact_duplicates`), strict pre-cast Int64/Decimal/Boolean/Date policies, `transformed_tabular_v1` derived representation contract, conservation accounting, lineage & authorization-binding contracts (`domain/transformations.py`), plus deterministic Polars `2.2.0` internal execution (`infrastructure/transformations.py`) covering all six operations, exact duplicate survivor lineage verification, and replacement/byte preflight bounds.
+  - **Safe Transformation Engine (`3.3.1–3.3.3` accepted; `3.3.4` implemented — pending developer acceptance for Windows scope)**: Versioned six-operation registry (`rename_columns`, `trim_whitespace`, `replace_values`, `normalize_missing_values`, `cast_column`, `remove_exact_duplicates`), strict pre-cast Int64/Decimal/Boolean/Date policies, `transformed_tabular_v1` derived Parquet outputs (`ArtifactCategory.PROCESSED_OUTPUT`), operation-specific single-use HMAC-SHA256 manual authorization (`transformation_authorization_consumptions`), supervised worker isolation with Job Object memory caps, immutable execution & sidecar lineage persistence (`transformation_executions`, Alembic revision `b8c9d0e1f2a3`), crash reconciliation, dataset deletion integration, and bounded `/transformations` plan/authorize/execute/history/detail/lineage HTTP routes.
 
 ### Planned / Not Implemented Yet
 
-- **Parts `3.3.4` & `3.4`**: Production transformation execution workers, persistence, APIs, derived artifact publication (`3.3.4`), guided recommendations, and transform previews (`3.4`).
+- **Part `3.4`**: Guided transformation recommendations and transform previews.
 - **Phase `4`**: Reusable linear pipelines, version-specific approvals, and execution engine.
 - **Phase `5`**: Quality contracts, conflict-first quarantine handling, schema drift detection, human-approved recovery, and crash-safe publication.
 - **Phase `6`**: Interactive dataset upload, preview, profiling, pipeline, recovery, and export UI workflows *(gated on user-outreach validation; `0/10` interviews completed so far)*.
@@ -206,7 +206,7 @@ Portable live proxy/browser scripts (using isolated temporary workspaces and loc
 Lighthouse/
 ├── .github/workflows/ci.yml   # GitHub Actions CI checks (backend, lab, frontend)
 ├── backend/                   # Production Python package (lighthouse_engine)
-│   ├── migrations/            # Alembic migrations (head: a7b8c9d0e1f2)
+│   ├── migrations/            # Alembic migrations (head: b8c9d0e1f2a3)
 │   ├── scripts/               # Standalone connector/preview/profiling benchmarks
 │   ├── src/lighthouse_engine/ # api/, application/, domain/, infrastructure/
 │   └── tests/                 # Backend unit, integration, crash & reliability tests

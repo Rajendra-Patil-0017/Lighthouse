@@ -1,10 +1,10 @@
-# Lighthouse Safe Data Transformation Engine (`Parts 3.3.1`–`3.3.3`)
+# Lighthouse Safe Data Transformation Engine (`Parts 3.3.1`–`3.3.4`)
 
 > **Milestone Status:**
 > - `Part 3.3.1` (Safe Transformation Foundation — versioned 6-operation registry, pure domain configuration/schema/accounting/lineage/identity/authorization contracts, and Polars `2.2.0` feasibility probes): **COMPLETE — accepted with documented Windows development scope warnings** (`4329d7cc8`).
-> - `Part 3.3.2` (Safe Column & Value Operations — deterministic internal Polars `2.2.0` execution in `infrastructure/transformations.py` for `rename_columns`, `trim_whitespace`, `replace_values`, and `normalize_missing_values`): **Part 3.3.2 COMPLETE — accepted with documented Windows development scope warnings** (`8c09670`).
-> - `Part 3.3.3` (Exact Type Conversions, Duplicate Removal & Complete Record Accounting — `cast_column` and `remove_exact_duplicates` internal execution plus `DuplicateLineageEvidence` & `verify_duplicate_lineage_evidence`): **Part 3.3.3 COMPLETE — accepted with documented Windows development scope warnings** (`3/4` Part 3.3 internal substages accepted; `15/32` overall = `46.875%` preserved).
-> - `Part 3.3.4` (HTTP APIs, persistent execution history, worker isolation, and derived Parquet artifact publication) and `Part 3.4` recommendations remain **NOT IMPLEMENTED**.
+> - `Part 3.3.2` (Safe Column & Value Operations — deterministic internal Polars `2.2.0` execution in `infrastructure/transformations.py` for `rename_columns`, `trim_whitespace`, `replace_values`, and `normalize_missing_values`): **COMPLETE — accepted with documented Windows development scope warnings** (`8c09670`).
+> - `Part 3.3.3` (Exact Type Conversions, Duplicate Removal & Complete Record Accounting — `cast_column` and `remove_exact_duplicates` internal execution plus `DuplicateLineageEvidence` & `verify_duplicate_lineage_evidence`): **COMPLETE — accepted with documented Windows development scope warnings** (`4a1fe11`).
+> - `Part 3.3.4` (Production Transformation Integration & Final Acceptance — supervised worker execution, HMAC-SHA256 manual authorization, SQLite persistence `b8c9d0e1f2a3`, exclusive `processed_output` publication, crash recovery, deletion integration, and bounded APIs): **COMPLETE WITH WARNINGS — pending developer acceptance** (reconciled in [PART_3_3_FINAL_ACCEPTANCE.md](../verification/PART_3_3_FINAL_ACCEPTANCE.md); `15/32` overall = `46.875%` preserved until developer acceptance, advancing to `16/32` = `50%` upon acceptance). `Part 3.4` recommendations and `Part 6.1` transformation UI remain **NOT IMPLEMENTED**.
 
 ---
 
@@ -206,6 +206,52 @@ Measured sequentially in-process (`probe_333_resources.py`, synthetic in-memory 
 | `wide_256x200_dedup` | 200 | 100 | 256 | 100 | — | `explicit_survivor_map` | 2,400 | 80.81 | 163.12 |
 | `wide_256x200_cast_int64` | 200 | 200 | 256 | 0 | 200 | `identity_ordinal_preserving` | 0 | 66.51 | 163.49 |
 
-### 10.4 Remaining `Part 3.3.4` Production Integration Boundaries
+### 10.4 Delivered `Part 3.3.4` Production Integration Scope
 
-- Subprocess worker orchestration, persistent SQLite transformation execution records, immutable derived Parquet output publication under `ArtifactCategory.PROCESSED_OUTPUT`, Level 2 input SHA-256 verification, single-use authorization consumption, sidecar lineage file publication, dataset deletion discovery updates, and FastAPI HTTP routes belong strictly to **`Part 3.3.4`**.
+See Section 11 below and [PART_3_3_FINAL_ACCEPTANCE.md](../verification/PART_3_3_FINAL_ACCEPTANCE.md).
+
+---
+
+## 11. Production Transformation Service, Persistence, Recovery & APIs (`Part 3.3.4`)
+
+### 11.1 Persistence & Migration (`b8c9d0e1f2a3`)
+
+- **`transformation_executions`**: Stores exact dataset/snapshot/materialization/input-artifact ownership via composite `ON DELETE RESTRICT` foreign keys (`fk_tx_snapshot_same_dataset`, `fk_tx_materialization_same_ownership`, `fk_tx_output_artifact_same_dataset`, `fk_tx_lineage_artifact_same_dataset`), SHA-256 length checks, row-conservation check constraint on `status = 'succeeded'`, and partial unique index `uq_transformation_executions_succeeded_logical` (`WHERE status = 'succeeded'`). Failed attempts remain distinguishable from succeeded outputs (`status IN ('running', 'succeeded', 'failed')`) with sanitized `error_detail_json`.
+- **`transformation_authorization_consumptions`**: Durable ledger recording `auth_nonce_sha256` (PK), unique `auth_token_sha256`, `dataset_id`, `materialization_id`, `execution_id`, `configuration_fingerprint`, `logical_execution_id`, and `consumed_at_utc`, ensuring no raw HMAC tokens are persisted while preventing replay of failed or mismatched tokens.
+- **Safe Downgrade**: `b8c9d0e1f2a3` refuses destructive downgrade (`RuntimeError`) whenever `transformation_executions` or `transformation_authorization_consumptions` contains rows.
+
+### 11.2 Operation-Specific Manual Authorization
+
+- `domain/transformations.py` issues and verifies process-scoped HMAC-SHA256 tokens (`lh_trauth_v1`, `max_confirmation_token_length = 2,048`, `authorization_ttl_seconds = 600`) binding `dataset_id`, `materialization_id`, `input_artifact_id`, `input_artifact_sha256`, `input_schema_fingerprint`, `configuration_fingerprint`, `execution_identity_fingerprint`, `operation`, `operation_version`, `registry_version`, `engine_version`, and `explicit_confirmation=True`.
+- `authorize_or_reuse_transformation_tx()` atomically consumes single-use authorizations under `WorkspaceIngestionLock`: reusing a succeeded token or re-authorizing a valid identical succeeded run reuses the immutable record after Level 2 SHA-256 verification of input, output, and sidecar artifacts (`reused=True`, `200 OK`); replaying a failed token fails closed with `409 TRANSFORMATION_AUTHORIZATION_CONSUMED`; corrupted/missing artifacts fail closed with `422 TRANSFORMATION_INTEGRITY_FAILED`.
+
+### 11.3 Supervised Execution, Publication, Crash Recovery & Deletion Integration
+
+- **Worker & Staging**: `application/transformations.py` streams verified canonical input Parquet to `staging/tx_<execution_id>/verified_input.parquet`, executes `worker_runner.py` (`operation="transformation"`, protocol `lh_transform_worker_v1`, `.transformation_job_release` handshake, Win32 `KILL_ON_CLOSE` + `1 GiB` memory Job Object, `POLARS_MAX_THREADS=2`), writes `transformed_tabular_v1` output Parquet (`write_and_verify_typed_parquet`) and optional Zstd sidecar lineage Parquet (`write_and_verify_sidecar_lineage_parquet` with `[input_ordinal, role, survivor_input_ordinal]` validated via `verify_duplicate_lineage_evidence`), writes an atomic `manifest.json` multi-artifact record, publishes exclusively into `outputs/<dataset_id>/<execution_id>/<artifact_id>.parquet` (`ArtifactCategory.PROCESSED_OUTPUT`), commits SQLite atomically, and cleans staging.
+- **Ambiguous Commit & Startup Reconciliation**: On uncertain SQLite errors, `inspect_ambiguous_transformation_commit_tx()` distinguishes committed vs uncommitted outcomes so committed outputs are never deleted while uncommitted outputs are rolled back cleanly. `reconcile_workspace_ingestion()` cleans orphaned `tx_*` staging directories, deletes only provably uncommitted `processed_output` files listed in `manifest.json`, transitions orphaned `'running'` execution rows to `'failed'`, and verifies Level 2 SHA-256 integrity of all committed `processed_output` artifacts.
+- **Deletion Integration**: `discover_dataset_deletion_dependencies_tx()` and `commit_dataset_metadata_deletion_tx()` incorporate `transformation_executions`, `transformation_authorization_consumptions`, `processed_output` output/sidecar artifacts, `ACTIVE_TRANSFORMATION_RUNNING` blockers, plan fingerprint invalidation on new executions, and leaf-to-root atomic purge.
+
+### 11.4 Bounded FastAPI Contracts (`/api/v1`)
+
+| Endpoint | Security & Bounds | Behavior |
+|---|---|---|
+| `POST /api/v1/materializations/{materialization_id}/transformations/plan` | `verify_mutation_request`, strict JSON (`512 KiB` body), `no-store` | Non-mutating config validation, Level 2 input hash check, predicted `transformed_tabular_v1` schema, and reuse discovery (`canonical_v1` only). |
+| `POST /api/v1/materializations/{materialization_id}/transformations/authorize` | `verify_mutation_request`, `explicit_confirmation=True`, `no-store` | Issues signed `lh_trauth_v1` confirmation token bound to exact planned input and config. |
+| `POST /api/v1/materializations/{materialization_id}/transformations/execute` | `verify_mutation_request`, `explicit_confirmation=True`, `no-store` | Consumes single-use token, runs supervised worker, publishes `processed_output`, returns `201` (`200` on verified reuse). |
+| `GET /api/v1/materializations/{materialization_id}/transformations` | `verify_metadata_read_request`, cursor pagination (`limit` `1..100`) | Lists compact transformation history ordered `(created_at_utc DESC, id DESC)`. |
+| `GET /api/v1/transformations/{execution_id}` | `verify_metadata_read_request`, Level 2 output/sidecar check | Returns execution detail, disposition accounting, and verified artifact metadata. |
+| `GET /api/v1/transformations/{execution_id}/lineage` | `verify_metadata_read_request`, `1 MiB` budget, `limit` `1..500`, `role` filter | Paginates verified row lineage across `identity_ordinal_preserving`, `explicit_survivor_map`, and `bounded_sidecar_artifact`. |
+
+### 11.5 End-to-End Part `3.3.4` Resource & Performance Observations (Windows Host)
+
+Measured sequentially via `backend/scripts/benchmark_transformations.py` after final code edits:
+
+| Workload | In Rows | Out Rows | Cols | In (`B`) | Out (`B`) | Strategy | Sidecar (`B`) | Worker (`ms`) | E2E (`ms`) | Peak RSS (`MiB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| `small_100_trim` | 100 | 100 | 4 | 2,396 | 2,377 | `identity_ordinal_preserving` | 0 | 1,188.0 | — | 54.79 |
+| `medium_10k_cast_dec` | 10,000 | 10,000 | 4 | 10,221 | 9,535 | `identity_ordinal_preserving` | 0 | 1,391.0 | — | 61.62 |
+| `wide_64col_2k_rename` | 2,000 | 2,000 | 64 | 36,546 | 36,546 | `identity_ordinal_preserving` | 0 | 1,297.0 | — | 62.00 |
+| `high_dup_25k_dedup` | 25,000 | 1,000 | 4 | 4,867 | 3,440 | `bounded_sidecar_artifact` | 35,155 | 1,453.0 | — | 67.88 |
+| `scale_100k_cast_int` | 100,000 | 100,000 | 3 | 52,512 | 73,373 | `identity_ordinal_preserving` | 0 | 1,203.0 | — | 73.57 |
+| `scale_100k_dedup_sidecar` | 100,000 | 20,000 | 3 | 52,512 | 15,543 | `bounded_sidecar_artifact` | 217,393 | 1,204.0 | — | 96.40 |
+| `e2e_service_100k_dedup_sidecar` | 100,000 | 20,000 | 2 | — | 12,916 | `bounded_sidecar_artifact` | 217,393 | 1,094.0 | 1,191.23 | 101.82 |

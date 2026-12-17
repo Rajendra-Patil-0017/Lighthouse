@@ -61,6 +61,14 @@ from lighthouse_engine.api.schemas import (
     SnapshotHistoryItemSchema,
     SnapshotHistoryResponse,
     SystemInfoResponse,
+    TransformationAuthorizationRequest,
+    TransformationAuthorizationResponse,
+    TransformationExecutionDetailResponse,
+    TransformationExecutionRequest,
+    TransformationHistoryResponse,
+    TransformationLineageResponse,
+    TransformationPlanRequest,
+    TransformationPlanResponse,
     WorksheetDescriptorSchema,
 )
 from lighthouse_engine.api.security import (
@@ -113,6 +121,17 @@ from lighthouse_engine.application.quality_assessment import (
     list_quality_assessment_observations_sync,
     list_quality_assessment_outcomes_sync,
 )
+from lighthouse_engine.application.transformations import (
+    TransformationAuthorizationGrant,
+    TransformationExecutionReceipt,
+    TransformationPlanResult,
+    authorize_transformation_sync,
+    execute_transformation_async,
+    get_transformation_detail_sync,
+    list_transformation_history_sync,
+    list_transformation_lineage_sync,
+    plan_transformation_sync,
+)
 from lighthouse_engine.config import OWNED_SUBDIRECTORIES, AppConfig
 from lighthouse_engine.domain.connectors import ConnectorConfig
 from lighthouse_engine.domain.deletion import (
@@ -123,6 +142,7 @@ from lighthouse_engine.domain.identifiers import (
     AssessmentId,
     DatasetId,
     DeletionOperationId,
+    ExecutionId,
     MaterializationId,
     ProfileId,
     SnapshotId,
@@ -1334,6 +1354,8 @@ async def get_dataset_deletion_plan(
             failed_materialization_count=len(inv.failed_materialization_ids),
             profile_record_count=inv.profile_record_count,
             quality_assessment_record_count=inv.quality_assessment_record_count,
+            transformation_execution_count=inv.transformation_execution_count,
+            transformation_auth_count=inv.transformation_auth_count,
             total_artifact_count=len(inv.artifacts),
             artifact_counts_by_category=dict(inv.artifact_counts_by_category),
             present_artifact_count=inv.present_artifact_count,
@@ -2078,3 +2100,553 @@ async def get_quality_assessment_outcomes(
         "response_budget_limited": page.response_budget_limited,
     }
     return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+def _serialize_transformation_plan_payload(plan: TransformationPlanResult) -> dict[str, Any]:
+    return {
+        "dataset_id": plan.dataset_id,
+        "source_snapshot_id": plan.source_snapshot_id,
+        "materialization_id": plan.materialization_id,
+        "input_artifact_id": plan.input_artifact_id,
+        "input_artifact_sha256": plan.input_artifact_sha256,
+        "input_representation_version": plan.input_representation_version,
+        "input_schema_fingerprint": plan.input_schema_fingerprint,
+        "input_schema": plan.input_schema,
+        "output_representation_version": plan.output_representation_version,
+        "output_schema_fingerprint": plan.output_schema_fingerprint,
+        "output_schema": plan.output_schema,
+        "operation": plan.operation,
+        "operation_version": plan.operation_version,
+        "registry_version": plan.registry_version,
+        "algorithm_version": plan.algorithm_version,
+        "configuration_fingerprint": plan.configuration_fingerprint,
+        "logical_execution_id": plan.logical_execution_id,
+        "row_count": plan.row_count,
+        "input_column_count": plan.input_column_count,
+        "output_column_count": plan.output_column_count,
+        "preserves_rows": plan.preserves_rows,
+        "preserves_column_values": plan.preserves_column_values,
+        "reusable_execution_id": plan.reusable_execution_id,
+        "reusable_output_artifact_id": plan.reusable_output_artifact_id,
+        "planned_at_utc": plan.planned_at_utc.astimezone(dt.UTC).isoformat(),
+    }
+
+
+def _serialize_transformation_detail_payload(
+    receipt: TransformationExecutionReceipt,
+) -> dict[str, Any]:
+    rec = receipt.record
+    out_schema = json.loads(rec.output_schema_json) if rec.output_schema_json else None
+    err_detail = json.loads(rec.error_detail_json) if rec.error_detail_json else None
+    return {
+        "execution_id": str(rec.id),
+        "logical_execution_id": rec.logical_execution_id,
+        "dataset_id": str(rec.dataset_id),
+        "source_snapshot_id": str(rec.source_snapshot_id),
+        "materialization_id": str(rec.materialization_id),
+        "input_artifact_id": str(rec.input_artifact_id),
+        "input_artifact_sha256": rec.input_artifact_sha256,
+        "input_representation_version": rec.input_representation_version,
+        "input_schema_fingerprint": rec.input_schema_fingerprint,
+        "operation": rec.operation,
+        "operation_version": rec.operation_version,
+        "registry_version": rec.registry_version,
+        "algorithm_version": rec.algorithm_version,
+        "configuration_fingerprint": rec.configuration_fingerprint,
+        "status": rec.status,
+        "reused": receipt.reused,
+        "integrity_verified": receipt.integrity_verified,
+        "output_artifact_id": (
+            str(rec.output_artifact_id) if rec.output_artifact_id is not None else None
+        ),
+        "output_artifact_sha256": rec.output_artifact_sha256,
+        "output_byte_size": rec.output_byte_size,
+        "output_representation_version": rec.output_representation_version,
+        "output_schema_fingerprint": rec.output_schema_fingerprint,
+        "output_schema": out_schema,
+        "lineage_artifact_id": (
+            str(rec.lineage_artifact_id) if rec.lineage_artifact_id is not None else None
+        ),
+        "lineage_artifact_sha256": rec.lineage_artifact_sha256,
+        "lineage_byte_size": rec.lineage_byte_size,
+        "lineage_strategy": rec.lineage_strategy,
+        "accounting": {
+            "input_row_count": rec.input_row_count,
+            "output_row_count": rec.output_row_count,
+            "retained_row_count": rec.retained_row_count,
+            "removed_row_count": rec.removed_row_count,
+            "quarantined_row_count": rec.quarantined_row_count,
+            "affected_row_count": rec.affected_row_count,
+            "changed_cell_count": rec.changed_cell_count,
+            "changed_column_count": rec.changed_column_count,
+        },
+        "error_code": rec.error_code,
+        "error_detail": err_detail,
+        "created_at_utc": rec.created_at_utc.astimezone(dt.UTC).isoformat(),
+        "completed_at_utc": (
+            rec.completed_at_utc.astimezone(dt.UTC).isoformat()
+            if rec.completed_at_utc is not None
+            else None
+        ),
+    }
+
+
+def _enforce_transformation_response_budget(
+    payload: dict[str, Any],
+    *,
+    max_bytes: int,
+) -> dict[str, Any]:
+    encoded = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(encoded) > max_bytes:
+        raise PayloadTooLargeError(
+            "Transformation API response exceeds configured byte budget.",
+            context={"max_response_bytes": max_bytes},
+        )
+    return payload
+
+
+@router.post(
+    "/materializations/{materialization_id}/transformations/plan",
+    response_model=TransformationPlanResponse,
+    summary="Validate transformation configuration, compatibility, and predicted output schema",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": TransformationPlanRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_plan_transformation(
+    request: Request,
+    materialization_id: str,
+) -> JSONResponse:
+    """Validate configuration and Level 2 canonical input without mutating workspace state."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    _reject_unknown_query_params(request, frozenset())
+    raw_mapping = await _parse_strict_bounded_json_mapping(
+        request,
+        max_bytes=config.transformation_policy.max_request_body_bytes,
+    )
+    extra_keys = set(raw_mapping.keys()) - {"configuration"}
+    if extra_keys or not isinstance(raw_mapping.get("configuration"), dict):
+        raise InvalidInputError("Transformation plan body requires only a 'configuration' object.")
+
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    plan = await asyncio.to_thread(
+        plan_transformation_sync,
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        raw_config=raw_mapping["configuration"],
+    )
+    payload = _enforce_transformation_response_budget(
+        _serialize_transformation_plan_payload(plan),
+        max_bytes=config.transformation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/materializations/{materialization_id}/transformations/authorize",
+    response_model=TransformationAuthorizationResponse,
+    summary="Issue an operation-specific manual confirmation token for a planned transformation",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": TransformationAuthorizationRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_authorize_transformation(
+    request: Request,
+    materialization_id: str,
+) -> JSONResponse:
+    """Issue signed confirmation token bound to input SHA-256, schema, & exact configuration."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    _reject_unknown_query_params(request, frozenset())
+    raw_mapping = await _parse_strict_bounded_json_mapping(
+        request,
+        max_bytes=config.transformation_policy.max_request_body_bytes,
+    )
+    allowed_keys = {"configuration", "explicit_confirmation"}
+    if set(raw_mapping.keys()) != allowed_keys or not isinstance(
+        raw_mapping.get("configuration"), dict
+    ):
+        raise InvalidInputError(
+            "Transformation authorization requires 'configuration' and 'explicit_confirmation'."
+        )
+    explicit_conf = raw_mapping["explicit_confirmation"]
+    if not isinstance(explicit_conf, bool):
+        raise InvalidInputError("explicit_confirmation must be a boolean.")
+
+    signing_secret = cast(bytes, getattr(request.app.state, "transformation_signing_secret", b""))
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    plan, grant = await asyncio.to_thread(
+        authorize_transformation_sync,
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        raw_config=raw_mapping["configuration"],
+        explicit_confirmation=explicit_conf,
+        signing_secret=signing_secret,
+    )
+    assert isinstance(grant, TransformationAuthorizationGrant)
+    payload: dict[str, Any] = {
+        "plan": _serialize_transformation_plan_payload(plan),
+        "confirmation_token": grant.confirmation_token,
+        "token_version": grant.token_version,
+        "purpose": grant.purpose,
+        "dataset_id": grant.dataset_id,
+        "materialization_id": grant.materialization_id,
+        "input_artifact_id": grant.input_artifact_id,
+        "input_artifact_sha256": grant.input_artifact_sha256,
+        "input_schema_fingerprint": grant.input_schema_fingerprint,
+        "configuration_fingerprint": grant.configuration_fingerprint,
+        "execution_identity_fingerprint": grant.execution_identity_fingerprint,
+        "operation": grant.operation,
+        "operation_version": grant.operation_version,
+        "registry_version": grant.registry_version,
+        "algorithm_version": grant.algorithm_version,
+        "explicit_confirmation": True,
+        "issued_at_utc": grant.issued_at_utc.astimezone(dt.UTC).isoformat(),
+        "expires_at_utc": grant.expires_at_utc.astimezone(dt.UTC).isoformat(),
+        "ttl_seconds": grant.ttl_seconds,
+    }
+    _enforce_transformation_response_budget(
+        payload,
+        max_bytes=config.transformation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/materializations/{materialization_id}/transformations/execute",
+    response_model=TransformationExecutionDetailResponse,
+    summary="Execute one authorized safe transformation and persist immutable output artifacts",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": TransformationExecutionRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_execute_transformation(
+    request: Request,
+    materialization_id: str,
+) -> JSONResponse:
+    """Validate single-use manual authorization, run isolated worker, & publish output."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    _reject_unknown_query_params(request, frozenset())
+    raw_mapping = await _parse_strict_bounded_json_mapping(
+        request,
+        max_bytes=config.transformation_policy.max_request_body_bytes,
+    )
+    allowed_keys = {"configuration", "confirmation_token", "explicit_confirmation"}
+    if set(raw_mapping.keys()) != allowed_keys or not isinstance(
+        raw_mapping.get("configuration"), dict
+    ):
+        raise InvalidInputError(
+            "Transformation execution requires 'configuration', 'confirmation_token', and "
+            "'explicit_confirmation'."
+        )
+    token = raw_mapping["confirmation_token"]
+    explicit_conf = raw_mapping["explicit_confirmation"]
+    if not isinstance(token, str) or not isinstance(explicit_conf, bool):
+        raise InvalidInputError("Invalid confirmation_token or explicit_confirmation type.")
+
+    signing_secret = cast(bytes, getattr(request.app.state, "transformation_signing_secret", b""))
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    receipt = await execute_transformation_async(
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        raw_config=raw_mapping["configuration"],
+        confirmation_token=token,
+        explicit_confirmation=explicit_conf,
+        signing_secret=signing_secret,
+    )
+    payload = _enforce_transformation_response_budget(
+        _serialize_transformation_detail_payload(receipt),
+        max_bytes=config.transformation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+        status_code=200 if receipt.reused else 201,
+    )
+
+
+@router.get(
+    "/materializations/{materialization_id}/transformations",
+    response_model=TransformationHistoryResponse,
+    summary="List bounded transformation execution history for one canonical materialization",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_materialization_transformations(
+    request: Request,
+    materialization_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+    status: str | None = None,
+) -> JSONResponse:
+    """List keyset-paginated persisted transformation executions for a materialization."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor", "status"}))
+    policy = config.transformation_policy
+    effective_limit = policy.default_history_limit if limit is None else limit
+    if isinstance(effective_limit, bool) or not 1 <= effective_limit <= policy.max_history_limit:
+        raise InvalidInputError(
+            "Transformation history limit is outside the configured range.",
+            context={"field": "limit"},
+        )
+    cursor_created: dt.datetime | None = None
+    cursor_id: str | None = None
+    if cursor is not None:
+        parts = cursor.split("|", 1)
+        if len(parts) != 2 or not parts[0].endswith("Z"):
+            raise InvalidInputError("Invalid transformation history cursor.")
+        try:
+            cursor_created = dt.datetime.fromisoformat(parts[0])
+        except ValueError as exc:
+            raise InvalidInputError("Invalid transformation history cursor timestamp.") from exc
+        cursor_id = str(ExecutionId(parts[1]))
+
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_transformation_history_sync,
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        limit=effective_limit,
+        cursor_created_at=cursor_created,
+        cursor_id=cursor_id,
+        status_filter=status,
+    )
+    payload: dict[str, Any] = {
+        "items": [
+            {
+                "execution_id": str(item.id),
+                "logical_execution_id": item.logical_execution_id,
+                "materialization_id": str(item.materialization_id),
+                "operation": item.operation,
+                "operation_version": item.operation_version,
+                "registry_version": item.registry_version,
+                "algorithm_version": item.algorithm_version,
+                "configuration_fingerprint": item.configuration_fingerprint,
+                "status": item.status,
+                "output_artifact_id": (
+                    str(item.output_artifact_id) if item.output_artifact_id is not None else None
+                ),
+                "output_byte_size": item.output_byte_size,
+                "output_schema_fingerprint": item.output_schema_fingerprint,
+                "lineage_strategy": item.lineage_strategy,
+                "input_row_count": item.input_row_count,
+                "output_row_count": item.output_row_count,
+                "retained_row_count": item.retained_row_count,
+                "removed_row_count": item.removed_row_count,
+                "error_code": item.error_code,
+                "created_at_utc": item.created_at_utc.astimezone(dt.UTC).isoformat(),
+                "completed_at_utc": (
+                    item.completed_at_utc.astimezone(dt.UTC).isoformat()
+                    if item.completed_at_utc is not None
+                    else None
+                ),
+            }
+            for item in page.items
+        ],
+        "next_cursor": page.next_cursor,
+    }
+    _enforce_transformation_response_budget(
+        payload,
+        max_bytes=policy.max_response_bytes,
+    )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/transformations/{execution_id}",
+    response_model=TransformationExecutionDetailResponse,
+    summary="Retrieve verified execution detail and integrity status for one transformation",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_transformation_detail(
+    request: Request,
+    execution_id: str,
+) -> JSONResponse:
+    """Return persisted transformation details after Level 2 artifact verification."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    receipt = await asyncio.to_thread(
+        get_transformation_detail_sync,
+        config,
+        sf,
+        execution_id=ExecutionId(execution_id),
+    )
+    payload = _enforce_transformation_response_budget(
+        _serialize_transformation_detail_payload(receipt),
+        max_bytes=config.transformation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/transformations/{execution_id}/lineage",
+    response_model=TransformationLineageResponse,
+    summary="Retrieve bounded paginated row lineage for one succeeded transformation execution",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_transformation_lineage(
+    request: Request,
+    execution_id: str,
+    limit: int | None = None,
+    offset: int = 0,
+    role: str | None = None,
+) -> JSONResponse:
+    """Return bounded, byte-budgeted row lineage slice from inline JSON or verified sidecar."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "offset", "role"}))
+    policy = config.transformation_policy
+    effective_limit = policy.default_lineage_limit if limit is None else limit
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_transformation_lineage_sync,
+        config,
+        sf,
+        execution_id=ExecutionId(execution_id),
+        limit=effective_limit,
+        offset=offset,
+        role=role,
+    )
+    items = list(page.items)
+    budget_limited = False
+    while items:
+        candidate: dict[str, object] = {
+            "execution_id": str(page.record.id),
+            "lineage_strategy": page.lineage_strategy,
+            "parent_row_count": page.parent_row_count,
+            "retained_row_count": page.retained_row_count,
+            "removed_row_count": page.removed_row_count,
+            "items": items,
+            "limit": page.limit,
+            "offset": page.offset,
+            "returned_count": len(items),
+            "total_count": page.total_count,
+            "unfiltered_total_count": page.unfiltered_total_count,
+            "has_more": page.offset + len(items) < page.total_count,
+            "next_offset": (
+                page.offset + len(items) if page.offset + len(items) < page.total_count else None
+            ),
+            "response_budget_limited": budget_limited,
+        }
+        raw_bytes = len(
+            json.dumps(candidate, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        )
+        if raw_bytes <= policy.max_response_bytes:
+            return _metadata_json_response(candidate, request_id=resolve_request_id(request))
+        budget_limited = True
+        items.pop()
+
+    empty_payload: dict[str, object] = {
+        "execution_id": str(page.record.id),
+        "lineage_strategy": page.lineage_strategy,
+        "parent_row_count": page.parent_row_count,
+        "retained_row_count": page.retained_row_count,
+        "removed_row_count": page.removed_row_count,
+        "items": [],
+        "limit": page.limit,
+        "offset": page.offset,
+        "returned_count": 0,
+        "total_count": page.total_count,
+        "unfiltered_total_count": page.unfiltered_total_count,
+        "has_more": page.has_more,
+        "next_offset": page.next_offset,
+        "response_budget_limited": budget_limited,
+    }
+    _enforce_transformation_response_budget(
+        empty_payload,
+        max_bytes=policy.max_response_bytes,
+    )
+    return _metadata_json_response(empty_payload, request_id=resolve_request_id(request))

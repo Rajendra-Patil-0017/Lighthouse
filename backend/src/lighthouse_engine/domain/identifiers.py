@@ -123,3 +123,10 @@ class AssessmentId(_OpaqueId):
     """Opaque validated deterministic quality assessment record identifier."""
 
     _kind: str = "assessment"
+
+
+@dataclass(frozen=True, slots=True)
+class RecommendationSetId(_OpaqueId):
+    """Opaque validated deterministic recommendation set record identifier."""
+
+    _kind: str = "recommendation_set"

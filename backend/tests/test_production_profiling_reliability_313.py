@@ -826,8 +826,8 @@ def test_migration_head_ownership_constraints_and_downgrade_roundtrip(tmp_path: 
         dispose_engine(eng_old)
 
     # Upgrade to head (a7b8c9d0e1f2): preserves existing rows & enforces composite FKs
-    assert upgrade_database_to_head(db_path) == "a7b8c9d0e1f2"
-    assert get_expected_head_revision(db_path) == "a7b8c9d0e1f2"
+    assert upgrade_database_to_head(db_path) == "b8c9d0e1f2a3"
+    assert get_expected_head_revision(db_path) == "b8c9d0e1f2a3"
 
     eng_head = create_sqlite_engine(db_path)
     try:
@@ -909,7 +909,7 @@ def test_migration_head_ownership_constraints_and_downgrade_roundtrip(tmp_path: 
         dispose_engine(eng_del)
 
     command.downgrade(alembic_cfg, "d7f1a2b3c4d5")
-    assert upgrade_database_to_head(db_path) == "a7b8c9d0e1f2"
+    assert upgrade_database_to_head(db_path) == "b8c9d0e1f2a3"
 
 
 def test_ambiguous_profile_commit_pre_and_post_commit_failures(

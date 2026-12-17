@@ -37,6 +37,8 @@ from lighthouse_engine.infrastructure.database.models import (
     ProfilingRecordORM,
     QualityAssessmentRecordORM,
     SourceSnapshotORM,
+    TransformationAuthorizationConsumptionORM,
+    TransformationExecutionORM,
 )
 
 
@@ -435,6 +437,8 @@ def commit_dataset_metadata_deletion_tx(
     artifact_ids: Sequence[str],
     profile_ids: Sequence[str] = (),
     quality_assessment_ids: Sequence[str] = (),
+    transformation_execution_ids: Sequence[str] = (),
+    expected_transformation_auth_count: int | None = None,
     now_utc: dt.datetime,
     before_commit_hook: Callable[[str], None] | None = None,
 ) -> DeletionOperationRecord:
@@ -512,6 +516,22 @@ def commit_dataset_metadata_deletion_tx(
             )
             or 0
         )
+        actual_tx_count = int(
+            session.scalar(
+                select(func.count(TransformationExecutionORM.id)).where(
+                    TransformationExecutionORM.dataset_id == ds_str
+                )
+            )
+            or 0
+        )
+        actual_tx_auth_count = int(
+            session.scalar(
+                select(
+                    func.count(TransformationAuthorizationConsumptionORM.auth_nonce_sha256)
+                ).where(TransformationAuthorizationConsumptionORM.dataset_id == ds_str)
+            )
+            or 0
+        )
 
         if (
             actual_mat_count != len(materialization_ids)
@@ -520,8 +540,43 @@ def commit_dataset_metadata_deletion_tx(
             or actual_art_count != len(artifact_ids)
             or actual_profile_count != len(profile_ids)
             or actual_qa_count != len(quality_assessment_ids)
+            or actual_tx_count != len(transformation_execution_ids)
+            or (
+                expected_transformation_auth_count is not None
+                and actual_tx_auth_count != expected_transformation_auth_count
+            )
         ):
             raise StateConflictError("Database dependency counts changed prior to deletion commit.")
+
+        # 0. transformation authorizations & transformation executions (leaf dependents)
+        res_tx_auth = cast(
+            CursorResult[Any],
+            session.execute(
+                delete(TransformationAuthorizationConsumptionORM).where(
+                    TransformationAuthorizationConsumptionORM.dataset_id == ds_str
+                )
+            ),
+        )
+        if int(res_tx_auth.rowcount or 0) != actual_tx_auth_count:
+            raise StateConflictError(
+                "Transformation authorization deletion affected unexpected row count."
+            )
+        del_tx = 0
+        for chunk in _chunked(transformation_execution_ids):
+            res = cast(
+                CursorResult[Any],
+                session.execute(
+                    delete(TransformationExecutionORM).where(
+                        TransformationExecutionORM.dataset_id == ds_str,
+                        TransformationExecutionORM.id.in_(chunk),
+                    )
+                ),
+            )
+            del_tx += int(res.rowcount or 0)
+        if del_tx != len(transformation_execution_ids):
+            raise StateConflictError(
+                "Transformation execution deletion affected unexpected row count."
+            )
 
         # 1. quality assessment records (leaf dependents on profiling_records)
         del_qa = 0

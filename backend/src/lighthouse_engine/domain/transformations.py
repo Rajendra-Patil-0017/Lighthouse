@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
+import hmac
 import json
 import math
 import re
-from collections.abc import Mapping
+import secrets
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
@@ -32,6 +36,7 @@ from lighthouse_engine.domain.profiling import (
 from lighthouse_engine.errors import (
     DataIntegrityError,
     InvalidInputError,
+    InvalidTransformationAuthorizationError,
     StateConflictError,
     UnsupportedOperationError,
 )
@@ -1371,6 +1376,10 @@ class TransformationConfiguration:
             config_version=cfg_version,
         )
 
+    @property
+    def operation_version(self) -> str:
+        return TRANSFORMATION_OPERATION_REGISTRY[self.operation].operation_version
+
     def to_canonical_dict(self) -> dict[str, Any]:
         defn = TRANSFORMATION_OPERATION_REGISTRY[self.operation]
         return {
@@ -1866,3 +1875,298 @@ class TransformationAuthorizationBinding:
                 "Transformation authorization binding is stale for the current input or config.",
                 context={"operation": str(configuration.operation)},
             )
+
+
+# ---------------------------------------------------------------------------
+# Signed Operation-Specific Manual Authorization Tokens (Part 3.3.4)
+# ---------------------------------------------------------------------------
+
+TRANSFORMATION_TOKEN_PREFIX = "lh_trauth_v"
+TRANSFORMATION_TOKEN_PURPOSE = "transformation_execution"
+
+
+@dataclass(frozen=True, slots=True)
+class TransformationConfirmationTokenPayload:
+    """Verified server-issued manual transformation confirmation token claims."""
+
+    token_version: int
+    purpose: str
+    dataset_id: str
+    materialization_id: str
+    input_artifact_id: str
+    input_artifact_sha256: str
+    input_schema_fingerprint: str
+    configuration_fingerprint: str
+    execution_identity_fingerprint: str
+    operation: str
+    operation_version: str
+    registry_version: str
+    engine_version: str
+    explicit_confirmation: bool
+    issued_at_epoch: int
+    expires_at_epoch: int
+    nonce: str
+
+
+def _tr_b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _tr_b64url_decode(segment: str) -> bytes:
+    if not segment or not isinstance(segment, str):
+        raise ValueError("empty segment")
+    if any(ch in segment for ch in ("\r", "\n", " ", "\t", "=")):
+        raise ValueError("invalid base64url characters")
+    padded = segment + ("=" * ((4 - len(segment) % 4) % 4))
+    decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+    if _tr_b64url_encode(decoded) != segment:
+        raise ValueError("non-canonical base64url encoding")
+    return decoded
+
+
+def compute_transformation_nonce_sha256(nonce: str) -> str:
+    """Hash unique confirmation token nonce without persisting raw token secrets."""
+    return hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+
+
+def compute_transformation_token_sha256(token: str) -> str:
+    """Hash full signed confirmation token string for safe single-use consumption tracking."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def issue_transformation_confirmation_token(
+    *,
+    signing_secret: bytes,
+    materialization_id: MaterializationId,
+    input_identity: TransformationInputIdentity,
+    configuration: TransformationConfiguration,
+    explicit_confirmation: bool,
+    ttl_seconds: int = 600,
+    token_version: int = 1,
+    clock: Callable[[], float] | None = None,
+    nonce_factory: Callable[[], str] | None = None,
+) -> tuple[str, TransformationConfirmationTokenPayload]:
+    """Issue signed HMAC-SHA256 operation-specific confirmation token bound to exact state."""
+    if not isinstance(signing_secret, bytes) or len(signing_secret) < 32:
+        raise ValueError("signing_secret must be at least 32 bytes.")
+    if not _require_bool(explicit_confirmation, field_name="explicit_confirmation"):
+        raise InvalidTransformationAuthorizationError(
+            "Explicit manual confirmation is required to authorize transformation execution."
+        )
+    if isinstance(ttl_seconds, bool) or ttl_seconds < 1:
+        raise InvalidInputError("ttl_seconds must be positive.", context={"field": "ttl_seconds"})
+    if isinstance(token_version, bool) or token_version < 1:
+        raise InvalidInputError(
+            "token_version must be >= 1.",
+            context={"field": "token_version"},
+        )
+
+    exec_id = TransformationExecutionIdentity.for_input_and_config(
+        input_identity=input_identity,
+        configuration=configuration,
+    )
+    exec_fp = exec_id.fingerprint()
+    now_epoch = int((clock or time.time)())
+    expires_at = now_epoch + ttl_seconds
+    nonce = (nonce_factory or (lambda: secrets.token_urlsafe(16)))()
+    claims = {
+        "v": token_version,
+        "purpose": TRANSFORMATION_TOKEN_PURPOSE,
+        "dataset_id": str(input_identity.dataset_id),
+        "materialization_id": str(materialization_id),
+        "input_artifact_id": str(input_identity.input_artifact_id),
+        "input_artifact_sha256": input_identity.input_artifact_sha256,
+        "input_schema_fingerprint": input_identity.input_schema_fingerprint,
+        "configuration_fingerprint": configuration.config_fingerprint(),
+        "execution_identity_fingerprint": exec_fp,
+        "operation": str(configuration.operation),
+        "operation_version": configuration.operation_version,
+        "registry_version": configuration.registry_version,
+        "engine_version": configuration.engine_version,
+        "explicit_confirmation": True,
+        "iat": now_epoch,
+        "exp": expires_at,
+        "jti": nonce,
+    }
+    payload_bytes = _canonical_json_bytes(claims)
+    payload_b64 = _tr_b64url_encode(payload_bytes)
+    prefix = f"{TRANSFORMATION_TOKEN_PREFIX}{token_version}"
+    signing_input = f"{prefix}.{payload_b64}".encode("ascii")
+    sig_bytes = hmac.new(signing_secret, signing_input, hashlib.sha256).digest()
+    token = f"{prefix}.{payload_b64}.{_tr_b64url_encode(sig_bytes)}"
+    return token, TransformationConfirmationTokenPayload(
+        token_version=token_version,
+        purpose=TRANSFORMATION_TOKEN_PURPOSE,
+        dataset_id=str(input_identity.dataset_id),
+        materialization_id=str(materialization_id),
+        input_artifact_id=str(input_identity.input_artifact_id),
+        input_artifact_sha256=input_identity.input_artifact_sha256,
+        input_schema_fingerprint=input_identity.input_schema_fingerprint,
+        configuration_fingerprint=configuration.config_fingerprint(),
+        execution_identity_fingerprint=exec_fp,
+        operation=str(configuration.operation),
+        operation_version=configuration.operation_version,
+        registry_version=configuration.registry_version,
+        engine_version=configuration.engine_version,
+        explicit_confirmation=True,
+        issued_at_epoch=now_epoch,
+        expires_at_epoch=expires_at,
+        nonce=nonce,
+    )
+
+
+def verify_transformation_confirmation_token(
+    token: str,
+    *,
+    signing_secret: bytes,
+    expected_materialization_id: MaterializationId,
+    expected_input_identity: TransformationInputIdentity,
+    expected_configuration: TransformationConfiguration,
+    expected_token_version: int = 1,
+    max_token_length: int = 2_048,
+    clock: Callable[[], float] | None = None,
+) -> TransformationConfirmationTokenPayload:
+    """Verify HMAC signature, canonical encoding, expiry, and exact input/config binding."""
+    if not isinstance(signing_secret, bytes) or len(signing_secret) < 32:
+        raise ValueError("signing_secret must be at least 32 bytes.")
+    if not isinstance(token, str) or not token or len(token) > max_token_length:
+        raise InvalidTransformationAuthorizationError("Invalid transformation confirmation token.")
+    if any(ch.isspace() for ch in token):
+        raise InvalidTransformationAuthorizationError("Invalid transformation confirmation token.")
+
+    parts = token.split(".")
+    expected_prefix = f"{TRANSFORMATION_TOKEN_PREFIX}{expected_token_version}"
+    if len(parts) != 3 or parts[0] != expected_prefix:
+        raise InvalidTransformationAuthorizationError("Invalid transformation confirmation token.")
+
+    prefix, payload_b64, sig_b64 = parts
+    try:
+        submitted_sig = _tr_b64url_decode(sig_b64)
+        payload_raw = _tr_b64url_decode(payload_b64)
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise InvalidTransformationAuthorizationError(
+            "Malformed transformation confirmation token."
+        ) from exc
+
+    signing_input = f"{prefix}.{payload_b64}".encode("ascii")
+    expected_sig = hmac.new(signing_secret, signing_input, hashlib.sha256).digest()
+    if len(submitted_sig) != len(expected_sig) or not hmac.compare_digest(
+        submitted_sig, expected_sig
+    ):
+        raise InvalidTransformationAuthorizationError(
+            "Transformation confirmation token signature is invalid."
+        )
+
+    try:
+        claims = json.loads(payload_raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise InvalidTransformationAuthorizationError(
+            "Malformed transformation confirmation token."
+        ) from exc
+    if not isinstance(claims, dict):
+        raise InvalidTransformationAuthorizationError(
+            "Malformed transformation confirmation token."
+        )
+
+    version = claims.get("v")
+    purpose = claims.get("purpose")
+    ds_id = claims.get("dataset_id")
+    mat_id = claims.get("materialization_id")
+    art_id = claims.get("input_artifact_id")
+    art_sha = claims.get("input_artifact_sha256")
+    schema_fp = claims.get("input_schema_fingerprint")
+    cfg_fp = claims.get("configuration_fingerprint")
+    exec_fp = claims.get("execution_identity_fingerprint")
+    op = claims.get("operation")
+    op_ver = claims.get("operation_version")
+    reg_ver = claims.get("registry_version")
+    eng_ver = claims.get("engine_version")
+    explicit_conf = claims.get("explicit_confirmation")
+    iat = claims.get("iat")
+    exp = claims.get("exp")
+    nonce = claims.get("jti")
+
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, int)
+        or version != expected_token_version
+        or purpose != TRANSFORMATION_TOKEN_PURPOSE
+        or not isinstance(ds_id, str)
+        or not isinstance(mat_id, str)
+        or not isinstance(art_id, str)
+        or not isinstance(art_sha, str)
+        or not SHA256_HEX_RE.fullmatch(art_sha)
+        or not isinstance(schema_fp, str)
+        or not SHA256_HEX_RE.fullmatch(schema_fp)
+        or not isinstance(cfg_fp, str)
+        or not SHA256_HEX_RE.fullmatch(cfg_fp)
+        or not isinstance(exec_fp, str)
+        or not SHA256_HEX_RE.fullmatch(exec_fp)
+        or not isinstance(op, str)
+        or not isinstance(op_ver, str)
+        or not isinstance(reg_ver, str)
+        or not isinstance(eng_ver, str)
+        or explicit_conf is not True
+        or isinstance(iat, bool)
+        or not isinstance(iat, int)
+        or isinstance(exp, bool)
+        or not isinstance(exp, int)
+        or exp <= iat
+        or not isinstance(nonce, str)
+        or not nonce
+    ):
+        raise InvalidTransformationAuthorizationError(
+            "Invalid transformation confirmation token claims."
+        )
+
+    now_epoch = int((clock or time.time)())
+    if now_epoch >= exp:
+        raise InvalidTransformationAuthorizationError(
+            "Transformation confirmation token has expired.",
+            context={"reason": "expired"},
+        )
+
+    expected_exec_fp = TransformationExecutionIdentity.for_input_and_config(
+        input_identity=expected_input_identity,
+        configuration=expected_configuration,
+    ).fingerprint()
+
+    checks = (
+        ("dataset_mismatch", ds_id, str(expected_input_identity.dataset_id)),
+        ("materialization_mismatch", mat_id, str(expected_materialization_id)),
+        ("artifact_mismatch", art_id, str(expected_input_identity.input_artifact_id)),
+        ("artifact_sha256_mismatch", art_sha, expected_input_identity.input_artifact_sha256),
+        ("schema_mismatch", schema_fp, expected_input_identity.input_schema_fingerprint),
+        ("config_mismatch", cfg_fp, expected_configuration.config_fingerprint()),
+        ("operation_mismatch", op, str(expected_configuration.operation)),
+        ("operation_version_mismatch", op_ver, expected_configuration.operation_version),
+        ("registry_version_mismatch", reg_ver, expected_configuration.registry_version),
+        ("engine_version_mismatch", eng_ver, expected_configuration.engine_version),
+        ("execution_identity_mismatch", exec_fp, expected_exec_fp),
+    )
+    for reason_code, got_val, exp_val in checks:
+        if not hmac.compare_digest(got_val.encode("utf-8"), exp_val.encode("utf-8")):
+            raise InvalidTransformationAuthorizationError(
+                "Transformation confirmation token does not match target input or configuration.",
+                context={"reason": reason_code},
+            )
+
+    return TransformationConfirmationTokenPayload(
+        token_version=version,
+        purpose=purpose,
+        dataset_id=ds_id,
+        materialization_id=mat_id,
+        input_artifact_id=art_id,
+        input_artifact_sha256=art_sha,
+        input_schema_fingerprint=schema_fp,
+        configuration_fingerprint=cfg_fp,
+        execution_identity_fingerprint=exec_fp,
+        operation=op,
+        operation_version=op_ver,
+        registry_version=reg_ver,
+        engine_version=eng_ver,
+        explicit_confirmation=True,
+        issued_at_epoch=iat,
+        expires_at_epoch=exp,
+        nonce=nonce,
+    )

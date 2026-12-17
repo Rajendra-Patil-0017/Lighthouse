@@ -129,6 +129,9 @@ def create_app(
     app.state.deletion_signing_secret = secrets.token_bytes(
         resolved_config.deletion_policy.signing_secret_bytes
     )
+    app.state.transformation_signing_secret = secrets.token_bytes(
+        resolved_config.transformation_policy.signing_secret_bytes
+    )
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(resolved_config.allowed_hosts))
     if resolved_config.cors_allowed_origins:

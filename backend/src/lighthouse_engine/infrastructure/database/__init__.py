@@ -51,6 +51,8 @@ from lighthouse_engine.infrastructure.database.models import (
     ProfilingRecordORM,
     QualityAssessmentRecordORM,
     SourceSnapshotORM,
+    TransformationAuthorizationConsumptionORM,
+    TransformationExecutionORM,
     UtcDateTime,
 )
 from lighthouse_engine.infrastructure.database.profiling_repository import (
@@ -119,9 +121,25 @@ from lighthouse_engine.infrastructure.database.repositories import (
     lookup_succeeded_materialization_tx,
     record_failed_materialization_tx,
 )
+from lighthouse_engine.infrastructure.database.transformation_repository import (
+    AmbiguousTransformationCommitAssessment,
+    TransformationExecutionRecord,
+    authorize_or_reuse_transformation_tx,
+    commit_transformation_success_tx,
+    get_transformation_execution_tx,
+    inspect_ambiguous_transformation_commit_tx,
+    list_committed_processed_output_artifacts_tx,
+    list_running_transformation_executions_tx,
+    list_transformation_executions_tx,
+    list_transformation_ids_for_dataset_tx,
+    lookup_succeeded_transformation_by_logical_id_tx,
+    mark_transformation_failed_tx,
+    validate_persisted_transformation_integrity,
+)
 
 __all__ = [
     "AmbiguousCommitAssessment",
+    "AmbiguousTransformationCommitAssessment",
     "ArtifactORM",
     "ArtifactRecord",
     "Base",
@@ -222,6 +240,21 @@ __all__ = [
     "update_deletion_artifact_transfer_tx",
     "upgrade_database_to_head",
     "verify_sqlite_pragmas",
+    "TransformationAuthorizationConsumptionORM",
+    "TransformationExecutionORM",
+    "TransformationExecutionRecord",
+    "UtcDateTime",
+    "authorize_or_reuse_transformation_tx",
+    "commit_transformation_success_tx",
+    "get_transformation_execution_tx",
+    "inspect_ambiguous_transformation_commit_tx",
+    "list_committed_processed_output_artifacts_tx",
+    "list_running_transformation_executions_tx",
+    "list_transformation_executions_tx",
+    "list_transformation_ids_for_dataset_tx",
+    "lookup_succeeded_transformation_by_logical_id_tx",
+    "mark_transformation_failed_tx",
+    "validate_persisted_transformation_integrity",
     "validate_persisted_assessment_integrity",
     "validate_persisted_profile_integrity",
 ]

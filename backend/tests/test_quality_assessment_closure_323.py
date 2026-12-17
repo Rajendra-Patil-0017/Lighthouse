@@ -576,7 +576,7 @@ def test_deletion_edge_cases_equal_count_rollback_recovery_and_premigration_jour
     finally:
         dispose_engine(eng_pm)
 
-    assert upgrade_database_to_head(db_pm) == "a7b8c9d0e1f2"
+    assert upgrade_database_to_head(db_pm) == "b8c9d0e1f2a3"
     eng_after, sf_after_raw = initialize_database(cfg_pm)
     try:
         sf_after = cast(DbSessionFactory, sf_after_raw)
