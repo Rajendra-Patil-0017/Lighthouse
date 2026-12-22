@@ -97,7 +97,7 @@ def test_alembic_schema_upgrade_downgrade_roundtrip(tmp_path: Path) -> None:
     alembic_cfg = build_alembic_config(db_path)
 
     command.upgrade(alembic_cfg, "2a4f9d7c1b08")
-    assert get_expected_head_revision(db_path) == "b8c9d0e1f2a3"
+    assert get_expected_head_revision(db_path) == "g4b5c6d7e8f9"
 
     engine = create_sqlite_engine(db_path)
     try:

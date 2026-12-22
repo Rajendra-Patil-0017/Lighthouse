@@ -127,6 +127,10 @@ class DeletionDependencyInventory:
     transformation_execution_ids: tuple[str, ...] = ()
     transformation_execution_count: int = 0
     transformation_auth_count: int = 0
+    pipeline_auth_count: int = 0
+    pipeline_auth_ids: tuple[str, ...] = ()
+    recommendation_set_ids: tuple[str, ...] = ()
+    recommendation_set_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +221,10 @@ def compute_deletion_plan_fingerprint(
         "transformation_execution_ids": sorted(inventory.transformation_execution_ids),
         "transformation_execution_count": inventory.transformation_execution_count,
         "transformation_auth_count": inventory.transformation_auth_count,
+        "pipeline_auth_count": inventory.pipeline_auth_count,
+        "pipeline_auth_ids": sorted(inventory.pipeline_auth_ids),
+        "recommendation_set_ids": sorted(inventory.recommendation_set_ids),
+        "recommendation_set_count": inventory.recommendation_set_count,
         "artifact_counts_by_category": dict(sorted(inventory.artifact_counts_by_category.items())),
         "registered_artifact_bytes": inventory.registered_artifact_bytes,
         "observed_file_bytes": inventory.observed_file_bytes,

@@ -581,6 +581,18 @@ class QualityAssessmentRecordORM(Base):
             "materialization_id",
             "created_at_utc",
         ),
+        Index(
+            "uq_qa_records_ownership",
+            "id",
+            "dataset_id",
+            "source_snapshot_id",
+            "materialization_id",
+            "canonical_artifact_id",
+            "profile_id",
+            "assessment_identity_fingerprint",
+            "assessment_result_sha256",
+            unique=True,
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -840,3 +852,572 @@ class TransformationAuthorizationConsumptionORM(Base):
     configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     logical_execution_id: Mapped[str] = mapped_column(String(64), nullable=False)
     consumed_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class RecommendationSetRecordORM(Base):
+    """Immutable persisted recommendation set bound to verified profile & optional assessment."""
+
+    __tablename__ = "recommendation_sets"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["source_snapshot_id", "dataset_id"],
+            ["source_snapshots.id", "source_snapshots.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_rec_snapshot_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["canonical_artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_rec_artifact_same_dataset",
+        ),
+        ForeignKeyConstraint(
+            ["materialization_id", "dataset_id", "source_snapshot_id", "canonical_artifact_id"],
+            [
+                "connector_materializations.id",
+                "connector_materializations.dataset_id",
+                "connector_materializations.source_snapshot_id",
+                "connector_materializations.derived_artifact_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_rec_materialization_same_ownership",
+        ),
+        ForeignKeyConstraint(
+            [
+                "profile_id",
+                "dataset_id",
+                "source_snapshot_id",
+                "materialization_id",
+                "canonical_artifact_id",
+                "profile_identity_fingerprint",
+                "profile_result_sha256",
+            ],
+            [
+                "profiling_records.id",
+                "profiling_records.dataset_id",
+                "profiling_records.source_snapshot_id",
+                "profiling_records.materialization_id",
+                "profiling_records.canonical_artifact_id",
+                "profiling_records.profile_identity_fingerprint",
+                "profiling_records.profile_result_sha256",
+            ],
+            ondelete="RESTRICT",
+            name="fk_rec_profile_same_ownership",
+        ),
+        ForeignKeyConstraint(
+            [
+                "assessment_id",
+                "dataset_id",
+                "source_snapshot_id",
+                "materialization_id",
+                "canonical_artifact_id",
+                "profile_id",
+                "assessment_identity_fingerprint",
+                "assessment_result_sha256",
+            ],
+            [
+                "quality_assessment_records.id",
+                "quality_assessment_records.dataset_id",
+                "quality_assessment_records.source_snapshot_id",
+                "quality_assessment_records.materialization_id",
+                "quality_assessment_records.canonical_artifact_id",
+                "quality_assessment_records.profile_id",
+                "quality_assessment_records.assessment_identity_fingerprint",
+                "quality_assessment_records.assessment_result_sha256",
+            ],
+            ondelete="RESTRICT",
+            name="fk_rec_qa_same_ownership",
+        ),
+        UniqueConstraint("set_identity_fingerprint", name="uq_recommendation_sets_identity"),
+        CheckConstraint(
+            "length(canonical_artifact_sha256) = 64 AND length(canonical_schema_fingerprint) = 64 "
+            "AND length(profile_identity_fingerprint) = 64 "
+            "AND length(profile_result_sha256) = 64 "
+            "AND length(profiling_configuration_fingerprint) = 64 "
+            "AND length(configuration_fingerprint) = 64 "
+            "AND length(set_identity_fingerprint) = 64 "
+            "AND length(recommendation_result_sha256) = 64",
+            name="ck_rec_sha256_lengths",
+        ),
+        CheckConstraint(
+            "(assessment_id IS NULL AND assessment_identity_fingerprint IS NULL "
+            "AND assessment_result_sha256 IS NULL) OR "
+            "(assessment_id IS NOT NULL AND assessment_identity_fingerprint IS NOT NULL "
+            "AND assessment_result_sha256 IS NOT NULL "
+            "AND length(assessment_identity_fingerprint) = 64 "
+            "AND length(assessment_result_sha256) = 64)",
+            name="ck_rec_assessment_binding_consistency",
+        ),
+        CheckConstraint(
+            "total_recommendations >= 0 AND executable_count >= 0 AND advisory_count >= 0 "
+            "AND (executable_count + advisory_count) = total_recommendations "
+            "AND safety_warning_count >= 0 AND prerequisite_required_count >= 0 "
+            "AND insufficient_evidence_count >= 0 AND linked_failed_rule_count >= 0",
+            name="ck_rec_summary_count_invariant",
+        ),
+        CheckConstraint(
+            "recommendation_byte_size >= 0",
+            name="ck_rec_byte_size_nonneg",
+        ),
+        CheckConstraint(
+            "evidence_trust_boundary IN ("
+            "'persisted_profile_and_ownership_verified', "
+            "'full_storage_and_artifact_verified')",
+            name="ck_rec_trust_boundary_valid",
+        ),
+        Index(
+            "ix_recommendation_sets_materialization_created",
+            "materialization_id",
+            "created_at_utc",
+        ),
+        Index(
+            "ix_recommendation_sets_profile_created",
+            "profile_id",
+            "created_at_utc",
+        ),
+        Index(
+            "ix_recommendation_sets_dataset_created",
+            "dataset_id",
+            "created_at_utc",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    source_snapshot_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("source_snapshots.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    materialization_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("connector_materializations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    canonical_artifact_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    profile_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("profiling_records.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    assessment_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("quality_assessment_records.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    canonical_artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonical_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_identity_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_result_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    profiling_configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    profiling_algorithm_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    profiling_result_schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    assessment_identity_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    assessment_result_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    config_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    configuration_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    configuration_json: Mapped[str] = mapped_column(Text, nullable=False)
+    registry_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    engine_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    result_schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_trust_boundary: Mapped[str] = mapped_column(String(64), nullable=False)
+    set_identity_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    total_recommendations: Mapped[int] = mapped_column(Integer, nullable=False)
+    executable_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    advisory_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    safety_warning_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    prerequisite_required_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    insufficient_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    linked_failed_rule_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    truncated_by_limit: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    recommendation_json: Mapped[str] = mapped_column(Text, nullable=False)
+    recommendation_result_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    recommendation_byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class PipelineORM(Base):
+    """Dataset-agnostic reusable logical pipeline definition (Part 4.3)."""
+
+    __tablename__ = "pipelines"
+    __table_args__ = (
+        CheckConstraint("length(name) >= 1", name="ck_pipelines_name_nonempty"),
+        CheckConstraint(
+            "schema_version = 'pipeline_definition_v1'",
+            name="ck_pipelines_schema_version",
+        ),
+        Index("ix_pipelines_created_id", "created_at_utc", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(256), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    schema_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    updated_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class PipelineVersionORM(Base):
+    """Immutable versioned linear pipeline definition with explicit approval status (Part 4.3)."""
+
+    __tablename__ = "pipeline_versions"
+    __table_args__ = (
+        UniqueConstraint("pipeline_id", "version_number", name="uq_pipeline_versions_pipe_ver_num"),
+        UniqueConstraint(
+            "id",
+            "pipeline_id",
+            "version_number",
+            "definition_fingerprint",
+            name="uq_pipeline_versions_identity",
+        ),
+        Index("ix_pipeline_versions_pipe_ver_desc", "pipeline_id", "version_number"),
+        CheckConstraint("version_number >= 1", name="ck_pipeline_versions_num_pos"),
+        CheckConstraint(
+            "step_count >= 1 AND step_count <= 32",
+            name="ck_pipeline_versions_step_count",
+        ),
+        CheckConstraint(
+            "schema_version = 'pipeline_version_v1'",
+            name="ck_pipeline_versions_schema_version",
+        ),
+        CheckConstraint(
+            "approval_status IN ('draft', 'approved', 'rejected', 'retired')",
+            name="ck_pipeline_versions_approval_status",
+        ),
+        CheckConstraint(
+            "length(expected_input_schema_fingerprint) = 64 "
+            "AND length(predicted_output_schema_fingerprint) = 64 "
+            "AND length(definition_fingerprint) = 64",
+            name="ck_pipeline_versions_sha256_lengths",
+        ),
+        CheckConstraint(
+            "(approval_status != 'approved') OR ("
+            "approved_at_utc IS NOT NULL AND approval_decision_id IS NOT NULL)",
+            name="ck_pipeline_versions_approved_fields",
+        ),
+        CheckConstraint(
+            "(approval_status != 'rejected') OR (rejected_at_utc IS NOT NULL)",
+            name="ck_pipeline_versions_rejected_fields",
+        ),
+        CheckConstraint(
+            "(approval_status != 'retired') OR (retired_at_utc IS NOT NULL)",
+            name="ck_pipeline_versions_retired_fields",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    pipeline_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("pipelines.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    approval_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    step_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    expected_input_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    expected_input_schema_json: Mapped[str] = mapped_column(Text, nullable=False)
+    predicted_output_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    predicted_output_schema_json: Mapped[str] = mapped_column(Text, nullable=False)
+    steps_json: Mapped[str] = mapped_column(Text, nullable=False)
+    definition_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonical_version_json: Mapped[str] = mapped_column(Text, nullable=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    approval_decision_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at_utc: Mapped[dt.datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    rejected_at_utc: Mapped[dt.datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    retired_at_utc: Mapped[dt.datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class PipelineApprovalDecisionORM(Base):
+    """Append-only governance decision audit record bound to exact pipeline version."""
+
+    __tablename__ = "pipeline_approval_decisions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["version_id", "pipeline_id", "version_number", "definition_fingerprint"],
+            [
+                "pipeline_versions.id",
+                "pipeline_versions.pipeline_id",
+                "pipeline_versions.version_number",
+                "pipeline_versions.definition_fingerprint",
+            ],
+            ondelete="RESTRICT",
+            name="fk_pad_version_identity",
+        ),
+        Index("ix_pad_version_decided", "version_id", "decided_at_utc"),
+        CheckConstraint(
+            "previous_status IN ('draft', 'approved', 'rejected', 'retired')",
+            name="ck_pad_prev_status_valid",
+        ),
+        CheckConstraint(
+            "new_status IN ('approved', 'rejected', 'retired')",
+            name="ck_pad_new_status_valid",
+        ),
+        CheckConstraint("length(definition_fingerprint) = 64", name="ck_pad_fp_length"),
+        CheckConstraint("explicit_confirmation = 1", name="ck_pad_explicit_confirmation"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    pipeline_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("pipelines.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    version_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("pipeline_versions.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    definition_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    previous_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    explicit_confirmation: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reason_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    decided_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    decided_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class PipelineAuthorizationConsumptionORM(Base):
+    """Single-use consumption ledger for pipeline execution HMAC authorization tokens."""
+
+    __tablename__ = "pipeline_authorization_consumptions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["version_id", "pipeline_id", "version_number", "definition_fingerprint"],
+            [
+                "pipeline_versions.id",
+                "pipeline_versions.pipeline_id",
+                "pipeline_versions.version_number",
+                "pipeline_versions.definition_fingerprint",
+            ],
+            ondelete="RESTRICT",
+            name="fk_pip_auth_version_identity",
+        ),
+        ForeignKeyConstraint(
+            ["materialization_id", "dataset_id", "source_snapshot_id", "input_artifact_id"],
+            [
+                "connector_materializations.id",
+                "connector_materializations.dataset_id",
+                "connector_materializations.source_snapshot_id",
+                "connector_materializations.derived_artifact_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_pip_auth_materialization_dataset",
+        ),
+        UniqueConstraint("auth_token_sha256", name="uq_pip_auth_token_sha256"),
+        Index(
+            "uq_pipeline_auth_evidence_owner",
+            "auth_nonce_sha256",
+            "execution_id",
+            "dataset_id",
+            unique=True,
+        ),
+        Index("ix_pip_auth_dataset", "dataset_id"),
+        Index("ix_pip_auth_version", "version_id"),
+        CheckConstraint(
+            "length(auth_nonce_sha256) = 64 AND length(auth_token_sha256) = 64 "
+            "AND length(definition_fingerprint) = 64 AND length(input_artifact_sha256) = 64 "
+            "AND length(input_schema_fingerprint) = 64 AND length(output_schema_fingerprint) = 64",
+            name="ck_pip_auth_sha256_lengths",
+        ),
+    )
+
+    auth_nonce_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    auth_token_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    pipeline_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("pipelines.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    version_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("pipeline_versions.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    definition_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    dataset_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    source_snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    materialization_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("connector_materializations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    input_artifact_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    input_artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    output_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    consumed_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    execution_status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="started",
+    )
+    execution_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    worker_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    worker_started_at_utc: Mapped[dt.datetime | None] = mapped_column(
+        UtcDateTime(),
+        nullable=True,
+    )
+    execution_finished_at_utc: Mapped[dt.datetime | None] = mapped_column(
+        UtcDateTime(),
+        nullable=True,
+    )
+    execution_failure_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    execution_recovery_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class PipelineExecutionEvidenceORM(Base):
+    """Immutable durable binding of execution-owned artifacts (Part 5.2)."""
+
+    __tablename__ = "pipeline_execution_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["auth_nonce_sha256", "execution_id", "dataset_id"],
+            [
+                "pipeline_authorization_consumptions.auth_nonce_sha256",
+                "pipeline_authorization_consumptions.execution_id",
+                "pipeline_authorization_consumptions.dataset_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_pip_ev_auth_owner",
+        ),
+        ForeignKeyConstraint(
+            ["artifact_id", "dataset_id"],
+            ["artifacts.id", "artifacts.dataset_id"],
+            ondelete="RESTRICT",
+            name="fk_pip_ev_artifact_owner",
+        ),
+        UniqueConstraint("artifact_id", name="uq_pip_ev_artifact_id"),
+        UniqueConstraint("relative_path", name="uq_pip_ev_relative_path"),
+        CheckConstraint(
+            "evidence_role IN ('processed_output', 'quarantine', 'disposition_lineage', "
+            "'duplicate_lineage')",
+            name="ck_pip_ev_role",
+        ),
+        CheckConstraint(
+            "evidence_status IN ('registered', 'ambiguous')",
+            name="ck_pip_ev_status",
+        ),
+        CheckConstraint(
+            "artifact_category IN ('processed_output', 'quarantine')",
+            name="ck_pip_ev_category",
+        ),
+        CheckConstraint(
+            "length(auth_nonce_sha256) = 64 AND length(sha256_hex) = 64",
+            name="ck_pip_ev_sha256_lengths",
+        ),
+        CheckConstraint("byte_size >= 0", name="ck_pip_ev_byte_size_non_negative"),
+        CheckConstraint(
+            "(evidence_role = 'processed_output' AND artifact_category = 'processed_output') "
+            "OR (evidence_role != 'processed_output' AND artifact_category = 'quarantine')",
+            name="ck_pip_ev_role_category",
+        ),
+        Index("ix_pip_ev_execution", "execution_id"),
+        Index("ix_pip_ev_dataset", "dataset_id"),
+        Index("ix_pip_ev_auth_nonce", "auth_nonce_sha256"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    auth_nonce_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    execution_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    dataset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_role: Mapped[str] = mapped_column(String(32), nullable=False)
+    evidence_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    artifact_category: Mapped[str] = mapped_column(String(32), nullable=False)
+    relative_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class PipelineRecoveryApprovalORM(Base):
+    """Immutable human-approved schema-drift recovery decision and single-use ledger (Part 5.4)."""
+
+    __tablename__ = "pipeline_recovery_approvals"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["version_id", "pipeline_id", "version_number", "definition_fingerprint"],
+            [
+                "pipeline_versions.id",
+                "pipeline_versions.pipeline_id",
+                "pipeline_versions.version_number",
+                "pipeline_versions.definition_fingerprint",
+            ],
+            ondelete="RESTRICT",
+            name="fk_pip_rec_version_identity",
+        ),
+        ForeignKeyConstraint(
+            ["materialization_id", "dataset_id", "source_snapshot_id", "input_artifact_id"],
+            [
+                "connector_materializations.id",
+                "connector_materializations.dataset_id",
+                "connector_materializations.source_snapshot_id",
+                "connector_materializations.derived_artifact_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_pip_rec_materialization_owner",
+        ),
+        UniqueConstraint("token_nonce_sha256", name="uq_pip_rec_token_nonce_sha256"),
+        CheckConstraint(
+            "status IN ('approved', 'rejected', 'expired', 'consumed')",
+            name="ck_pip_rec_status",
+        ),
+        CheckConstraint(
+            "length(definition_fingerprint) = 64 AND length(input_artifact_sha256) = 64 "
+            "AND length(expected_schema_fingerprint) = 64 "
+            "AND length(actual_schema_fingerprint) = 64 "
+            "AND length(mapping_fingerprint) = 64",
+            name="ck_pip_rec_sha256_lengths",
+        ),
+        CheckConstraint("explicit_confirmation = 1", name="ck_pip_rec_explicit_confirmation"),
+        Index("ix_pip_rec_dataset", "dataset_id"),
+        Index("ix_pip_rec_version", "version_id"),
+        Index("ix_pip_rec_materialization", "materialization_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    pipeline_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    version_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    definition_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    dataset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    materialization_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    expected_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    actual_schema_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    drift_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    proposed_mapping_json: Mapped[str] = mapped_column(Text, nullable=False)
+    mapping_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_nonce_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    explicit_confirmation: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    decided_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    decided_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    expires_at_utc: Mapped[dt.datetime] = mapped_column(UtcDateTime(), nullable=False)
+    consumed_at_utc: Mapped[dt.datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    consumed_execution_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

@@ -80,6 +80,12 @@ def create_app(
                             "event_outcome": "success" if rec_report.storage_healthy else "failure",
                             "profiling_staging_removed": profile_rec["removed"],
                             "profiling_staging_preserved": profile_rec["preserved"],
+                            "pipeline_executions_failed": (
+                                rec_report.reconciled_pipeline_execution_failures
+                            ),
+                            "pipeline_executions_indeterminate": (
+                                rec_report.indeterminate_pipeline_executions
+                            ),
                         },
                     )
 
@@ -131,6 +137,9 @@ def create_app(
     )
     app.state.transformation_signing_secret = secrets.token_bytes(
         resolved_config.transformation_policy.signing_secret_bytes
+    )
+    app.state.pipeline_signing_secret = secrets.token_bytes(
+        resolved_config.pipeline_policy.signing_secret_bytes
     )
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(resolved_config.allowed_hosts))

@@ -44,7 +44,7 @@ Generic data-cleaning tools, ad-hoc scripts, and BI dashboards optimize for rapi
 
 ## Current Development Status & Capabilities
 
-Lighthouse is an **early-stage (`0.1.0.dev0`) active project**, progressing through a [32-part development roadmap](docs/DEVELOPMENT_ROADMAP.md). Core backend reliability foundations through **Part 3.2** are implemented; transformation pipelines, quarantine/recovery workflows, end-to-end feature UI, and release acceptance (`DF-T001`–`DF-T015`) are not yet built.
+Lighthouse is an **early-stage (`0.1.0.dev0`) active project**, progressing through a [32-part development roadmap](docs/DEVELOPMENT_ROADMAP.md). Core backend reliability foundations through **Part 3.4** are implemented; transformation pipelines, quarantine/recovery workflows, end-to-end feature UI, and release acceptance (`DF-T001`–`DF-T015`) are not yet built.
 
 ### Implemented (Verified in Repository)
 
@@ -61,10 +61,10 @@ Lighthouse is an **early-stage (`0.1.0.dev0`) active project**, progressing thro
   - **Data Profiling Engine (`3.1.1–3.1.4`)**: Supervised manual full-dataset structural completeness, missing-marker observation, semantic/numeric/date/length evidence, exact cardinality/duplicate-row metrics, and SQLite profile persistence (`polars_full_extended_aggregate_v2`).
   - **Data Quality Assessment (`3.2.1–3.2.3`, accepted for Windows scope)**: `71`-metric controlled built-in registry (`quality_metric_registry_v1`), deterministic expectation evaluator (`evaluate_quality_assessment` with exact `int`/`Fraction` comparisons across `eq`/`ne`/`gt`/`gte`/`lt`/`lte`), immutable SQLite persistence (Alembic revision `a7b8c9d0e1f2`), Level 2 verification, bounded observation/outcome pagination APIs, and deletion integration.
   - **Safe Transformation Engine (`3.3.1–3.3.3` accepted; `3.3.4` implemented — pending developer acceptance for Windows scope)**: Versioned six-operation registry (`rename_columns`, `trim_whitespace`, `replace_values`, `normalize_missing_values`, `cast_column`, `remove_exact_duplicates`), strict pre-cast Int64/Decimal/Boolean/Date policies, `transformed_tabular_v1` derived Parquet outputs (`ArtifactCategory.PROCESSED_OUTPUT`), operation-specific single-use HMAC-SHA256 manual authorization (`transformation_authorization_consumptions`), supervised worker isolation with Job Object memory caps, immutable execution & sidecar lineage persistence (`transformation_executions`, Alembic revision `b8c9d0e1f2a3`), crash reconciliation, dataset deletion integration, and bounded `/transformations` plan/authorize/execute/history/detail/lineage HTTP routes.
+- **Recommendation and Preview Engine (`3.4`, pending developer acceptance)**: Deterministic evidence-backed recommendations (`domain/recommendations.py`) from validated `ExtendedProfileResult v2` and optional compatible `QualityAssessmentResult` evidence, immutable SQLite persistence (`recommendation_sets`, Alembic revision `c9d0e1f2a3b4`) with composite ownership FKs and deletion integration, supervised read-only transformation impact simulation (`simulate_transformation_impact`) catching conversion/whitespace traps without authorizing or executing transformations, and bounded `/profiles/{id}/recommendations`, `/materializations/{id}/recommendations`, `/recommendation-sets/{id}`, `/recommendation-sets/{id}/items`, `/recommendation-sets/{id}/items/{item_id}/preview`, and `/materializations/{id}/transformations/preview` routes.
 
 ### Planned / Not Implemented Yet
 
-- **Part `3.4`**: Guided transformation recommendations and transform previews.
 - **Phase `4`**: Reusable linear pipelines, version-specific approvals, and execution engine.
 - **Phase `5`**: Quality contracts, conflict-first quarantine handling, schema drift detection, human-approved recovery, and crash-safe publication.
 - **Phase `6`**: Interactive dataset upload, preview, profiling, pipeline, recovery, and export UI workflows *(gated on user-outreach validation; `0/10` interviews completed so far)*.

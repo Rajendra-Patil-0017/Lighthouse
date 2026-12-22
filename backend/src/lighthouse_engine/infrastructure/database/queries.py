@@ -28,8 +28,10 @@ from lighthouse_engine.infrastructure.database.models import (
     ConnectorMaterializationORM,
     DatasetORM,
     IngestionRecordORM,
+    PipelineAuthorizationConsumptionORM,
     ProfilingRecordORM,
     QualityAssessmentRecordORM,
+    RecommendationSetRecordORM,
     SourceSnapshotORM,
     TransformationAuthorizationConsumptionORM,
     TransformationExecutionORM,
@@ -707,6 +709,9 @@ class DatasetDeletionDependencyBundle:
     quality_assessment_ids: tuple[str, ...] = ()
     transformation_execution_ids: tuple[str, ...] = ()
     transformation_auth_count: int = 0
+    pipeline_auth_count: int = 0
+    pipeline_auth_ids: tuple[str, ...] = ()
+    recommendation_set_ids: tuple[str, ...] = ()
 
 
 def _chunked_values(values: Sequence[str], size: int = 400) -> list[list[str]]:
@@ -1213,6 +1218,102 @@ def discover_dataset_deletion_dependencies_tx(
             )
             or 0
         )
+        pipeline_auth_ids = tuple(
+            str(v)
+            for v in session.scalars(
+                select(PipelineAuthorizationConsumptionORM.auth_nonce_sha256)
+                .where(PipelineAuthorizationConsumptionORM.dataset_id == ds_str)
+                .order_by(PipelineAuthorizationConsumptionORM.auth_nonce_sha256.asc())
+                .limit(max_dependency_records + 1)
+            ).all()
+        )
+        pipeline_auth_count = len(pipeline_auth_ids)
+        _raise_if_dependency_limit_exceeded(
+            len(artifact_map)
+            + len(snapshot_map)
+            + len(ingestion_map)
+            + len(mat_map)
+            + len(profile_ids)
+            + len(qa_ids)
+            + len(tx_ids)
+            + len(pipeline_auth_ids),
+            max_dependency_records,
+        )
+
+        rec_rows = list(
+            session.scalars(
+                select(RecommendationSetRecordORM)
+                .where(RecommendationSetRecordORM.dataset_id == ds_str)
+                .order_by(RecommendationSetRecordORM.id.asc())
+                .limit(max_dependency_records + 1)
+            ).all()
+        )
+        rec_ids = [str(row.id) for row in rec_rows]
+        _raise_if_dependency_limit_exceeded(
+            len(artifact_map)
+            + len(snapshot_map)
+            + len(ingestion_map)
+            + len(mat_map)
+            + len(profile_ids)
+            + len(qa_ids)
+            + len(tx_ids)
+            + len(pipeline_auth_ids)
+            + len(rec_ids),
+            max_dependency_records,
+        )
+        qa_id_set = set(qa_ids)
+        for rec_row in rec_rows:
+            if (
+                rec_row.source_snapshot_id not in snapshot_map
+                or rec_row.materialization_id not in mat_map
+                or rec_row.canonical_artifact_id not in artifact_map
+                or rec_row.profile_id not in profile_id_set
+                or (rec_row.assessment_id is not None and rec_row.assessment_id not in qa_id_set)
+            ):
+                db_blockers.append(
+                    DeletionPlanIssue(
+                        code="BROKEN_RECOMMENDATION_REFERENCE",
+                        severity=DeletionIssueSeverity.BLOCKER,
+                        message=(
+                            "Recommendation set record references missing dataset-owned metadata."
+                        ),
+                        entity_type="recommendation_set",
+                    )
+                )
+
+        cross_rec_found = False
+        for chunk in _chunked_values(sorted(profile_id_set)):
+            cross_rec = session.scalar(
+                select(RecommendationSetRecordORM.id).where(
+                    RecommendationSetRecordORM.dataset_id != ds_str,
+                    RecommendationSetRecordORM.profile_id.in_(chunk),
+                )
+            )
+            if cross_rec is not None:
+                cross_rec_found = True
+                break
+        if not cross_rec_found:
+            for chunk in _chunked_values(sorted(qa_id_set)):
+                cross_rec = session.scalar(
+                    select(RecommendationSetRecordORM.id).where(
+                        RecommendationSetRecordORM.dataset_id != ds_str,
+                        RecommendationSetRecordORM.assessment_id.in_(chunk),
+                    )
+                )
+                if cross_rec is not None:
+                    cross_rec_found = True
+                    break
+        if cross_rec_found:
+            db_blockers.append(
+                DeletionPlanIssue(
+                    code="CROSS_DATASET_RECOMMENDATION_REFERENCE",
+                    severity=DeletionIssueSeverity.BLOCKER,
+                    message=(
+                        "Another dataset's recommendation set references this dataset's records."
+                    ),
+                    entity_type="recommendation_set",
+                )
+            )
 
         return DatasetDeletionDependencyBundle(
             dataset=dataset,
@@ -1226,4 +1327,7 @@ def discover_dataset_deletion_dependencies_tx(
             quality_assessment_ids=tuple(sorted(qa_ids)),
             transformation_execution_ids=tuple(sorted(tx_ids)),
             transformation_auth_count=tx_auth_count,
+            pipeline_auth_count=pipeline_auth_count,
+            pipeline_auth_ids=pipeline_auth_ids,
+            recommendation_set_ids=tuple(sorted(rec_ids)),
         )

@@ -8,6 +8,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any, Literal, cast
+from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
@@ -41,6 +42,18 @@ from lighthouse_engine.api.schemas import (
     MaterializationSummarySchema,
     MaterializeSnapshotRequest,
     MutationTokenResponse,
+    PipelineApprovalDecisionRequest,
+    PipelineApprovalDecisionResponse,
+    PipelineAuthorizationRequest,
+    PipelineAuthorizationResponse,
+    PipelineCreateRequest,
+    PipelineCreateResponse,
+    PipelineDetailResponse,
+    PipelineExecutionRequest,
+    PipelineExecutionResponse,
+    PipelineListResponse,
+    PipelineVersionCreateRequest,
+    PipelineVersionResponse,
     ProfilingDetailResponse,
     ProfilingExecutionResponse,
     ProfilingHistoryItemSchema,
@@ -54,6 +67,10 @@ from lighthouse_engine.api.schemas import (
     QualityOutcomesResponse,
     ReadinessChecks,
     ReadinessResponse,
+    RecommendationGenerateRequest,
+    RecommendationItemsResponse,
+    RecommendationSetHistoryResponse,
+    RecommendationSetSummaryResponse,
     RegisteredSchemaResponse,
     SchemaColumnSchema,
     SnapshotBriefSchema,
@@ -66,6 +83,7 @@ from lighthouse_engine.api.schemas import (
     TransformationExecutionDetailResponse,
     TransformationExecutionRequest,
     TransformationHistoryResponse,
+    TransformationImpactPreviewResponse,
     TransformationLineageResponse,
     TransformationPlanRequest,
     TransformationPlanResponse,
@@ -108,6 +126,21 @@ from lighthouse_engine.application.ingestion import (
     IngestionRequestSpec,
     execute_ingestion_from_async_stream,
 )
+from lighthouse_engine.application.pipelines import (
+    PipelineAuthorizationGrant,
+    apply_pipeline_governance_decision_sync,
+    authorize_pipeline_sync,
+    create_pipeline_sync,
+    create_pipeline_version_sync,
+    decide_pipeline_recovery_sync,
+    execute_authorized_pipeline_sync,
+    execute_pipeline_with_recovery_sync,
+    get_pipeline_recovery_approval_sync,
+    get_pipeline_sync,
+    get_pipeline_version_sync,
+    inspect_pipeline_schema_drift_sync,
+    list_pipelines_sync,
+)
 from lighthouse_engine.application.previews import get_materialization_preview_async
 from lighthouse_engine.application.profiling import (
     execute_manual_profile_async,
@@ -120,6 +153,14 @@ from lighthouse_engine.application.quality_assessment import (
     list_quality_assessment_history_sync,
     list_quality_assessment_observations_sync,
     list_quality_assessment_outcomes_sync,
+)
+from lighthouse_engine.application.recommendations import (
+    generate_and_persist_recommendations_async,
+    get_recommendation_set_summary_sync,
+    list_recommendation_set_items_sync,
+    list_recommendation_sets_sync,
+    preview_recommendation_item_impact_async,
+    preview_transformation_impact_async,
 )
 from lighthouse_engine.application.transformations import (
     TransformationAuthorizationGrant,
@@ -144,7 +185,10 @@ from lighthouse_engine.domain.identifiers import (
     DeletionOperationId,
     ExecutionId,
     MaterializationId,
+    PipelineId,
+    PipelineVersionId,
     ProfileId,
+    RecommendationSetId,
     SnapshotId,
 )
 from lighthouse_engine.domain.ingestion import (
@@ -152,14 +196,20 @@ from lighthouse_engine.domain.ingestion import (
     parse_optional_dataset_name_header,
     validate_idempotency_key,
 )
+from lighthouse_engine.domain.pipelines import (
+    PipelineVersionApprovalStatus,
+)
 from lighthouse_engine.domain.profiling import SemanticProfilingConfiguration
 from lighthouse_engine.domain.quality import QualityAssessmentConfiguration
 from lighthouse_engine.domain.quality_evaluation import derive_outcome_conditions
+from lighthouse_engine.domain.recommendations import RecommendationConfiguration
 from lighthouse_engine.errors import (
     InvalidInputError,
     PayloadTooLargeError,
     QualityAssessmentResourceLimitError,
+    ResourceNotFoundError,
     ServiceUnavailableError,
+    StateConflictError,
     UnsupportedFormatError,
 )
 from lighthouse_engine.infrastructure.database import (
@@ -1356,6 +1406,8 @@ async def get_dataset_deletion_plan(
             quality_assessment_record_count=inv.quality_assessment_record_count,
             transformation_execution_count=inv.transformation_execution_count,
             transformation_auth_count=inv.transformation_auth_count,
+            pipeline_auth_count=inv.pipeline_auth_count,
+            recommendation_set_count=inv.recommendation_set_count,
             total_artifact_count=len(inv.artifacts),
             artifact_counts_by_category=dict(inv.artifact_counts_by_category),
             present_artifact_count=inv.present_artifact_count,
@@ -1648,13 +1700,8 @@ async def _parse_strict_bounded_json_mapping(
     request: Request,
     *,
     max_bytes: int,
+    allow_empty: bool = False,
 ) -> dict[str, Any]:
-    content_type = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-    if content_type != "application/json":
-        raise InvalidInputError(
-            "Request requires an application/json Content-Type.",
-            context={"header": "Content-Type"},
-        )
     declared_len = request.headers.get("Content-Length")
     if declared_len is not None:
         try:
@@ -1665,11 +1712,26 @@ async def _parse_strict_bounded_json_mapping(
                 )
         except ValueError:
             pass
+    raw_content_type = request.headers.get("Content-Type")
+    content_type = (raw_content_type or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        if not (allow_empty and raw_content_type is None):
+            raise InvalidInputError(
+                "Request requires an application/json Content-Type.",
+                context={"header": "Content-Type"},
+            )
     raw_body = await request.body()
     if len(raw_body) > max_bytes:
         raise PayloadTooLargeError(
             "JSON request body exceeds maximum permitted size.",
             context={"max_bytes": max_bytes},
+        )
+    if allow_empty and not raw_body:
+        return {}
+    if content_type != "application/json":
+        raise InvalidInputError(
+            "Request requires an application/json Content-Type.",
+            context={"header": "Content-Type"},
         )
     try:
         decoded = raw_body.decode("utf-8")
@@ -2650,3 +2712,1212 @@ async def get_transformation_lineage(
         max_bytes=policy.max_response_bytes,
     )
     return _metadata_json_response(empty_payload, request_id=resolve_request_id(request))
+
+
+def _serialize_recommendation_summary_payload(
+    rec: Any,
+    result: Any,
+    *,
+    reused: bool | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "recommendation_set_id": str(rec.id),
+        "dataset_id": str(rec.dataset_id),
+        "source_snapshot_id": str(rec.source_snapshot_id),
+        "materialization_id": str(rec.materialization_id),
+        "canonical_artifact_id": str(rec.canonical_artifact_id),
+        "canonical_artifact_sha256": rec.canonical_artifact_sha256,
+        "canonical_schema_fingerprint": rec.canonical_schema_fingerprint,
+        "profile_id": str(rec.profile_id),
+        "profile_identity_fingerprint": rec.profile_identity_fingerprint,
+        "profile_result_sha256": rec.profile_result_sha256,
+        "profiling_configuration_fingerprint": rec.profiling_configuration_fingerprint,
+        "profiling_algorithm_version": rec.profiling_algorithm_version,
+        "profiling_result_schema_version": rec.profiling_result_schema_version,
+        "assessment_id": str(rec.assessment_id) if rec.assessment_id is not None else None,
+        "assessment_identity_fingerprint": rec.assessment_identity_fingerprint,
+        "assessment_result_sha256": rec.assessment_result_sha256,
+        "config_version": rec.config_version,
+        "configuration_fingerprint": rec.configuration_fingerprint,
+        "registry_version": rec.registry_version,
+        "engine_version": rec.engine_version,
+        "result_schema_version": rec.result_schema_version,
+        "evidence_trust_boundary": rec.evidence_trust_boundary,
+        "set_identity_fingerprint": rec.set_identity_fingerprint,
+        "recommendation_result_sha256": rec.recommendation_result_sha256,
+        "recommendation_byte_size": rec.recommendation_byte_size,
+        "summary": result.summary.to_canonical_dict(),
+        "created_at_utc": rec.created_at_utc.astimezone(dt.UTC).isoformat(),
+    }
+    if reused is not None:
+        payload["reused"] = reused
+    return payload
+
+
+def _parse_recommendation_history_cursor(
+    cursor: str | None,
+) -> tuple[dt.datetime | None, str | None]:
+    if cursor is None:
+        return None, None
+    parts = cursor.split("|", 1)
+    if len(parts) != 2 or not parts[0].endswith("Z"):
+        raise InvalidInputError("Invalid recommendation history cursor.")
+    try:
+        cursor_created = dt.datetime.fromisoformat(parts[0])
+    except ValueError as exc:
+        raise InvalidInputError("Invalid recommendation history cursor timestamp.") from exc
+    return cursor_created, str(RecommendationSetId(parts[1]))
+
+
+def _serialize_recommendation_history_response(
+    request: Request,
+    config: AppConfig,
+    page: Any,
+) -> JSONResponse:
+    policy = config.recommendation_policy
+    items_list: list[dict[str, object]] = [
+        {
+            "recommendation_set_id": str(item.id),
+            "dataset_id": str(item.dataset_id),
+            "materialization_id": str(item.materialization_id),
+            "profile_id": str(item.profile_id),
+            "assessment_id": str(item.assessment_id) if item.assessment_id is not None else None,
+            "canonical_schema_fingerprint": item.canonical_schema_fingerprint,
+            "set_identity_fingerprint": item.set_identity_fingerprint,
+            "configuration_fingerprint": item.configuration_fingerprint,
+            "config_version": item.config_version,
+            "registry_version": item.registry_version,
+            "engine_version": item.engine_version,
+            "result_schema_version": item.result_schema_version,
+            "total_recommendations": item.total_recommendations,
+            "executable_count": item.executable_count,
+            "advisory_count": item.advisory_count,
+            "linked_failed_rule_count": item.linked_failed_rule_count,
+            "recommendation_byte_size": item.recommendation_byte_size,
+            "recommendation_result_sha256": item.recommendation_result_sha256,
+            "created_at_utc": item.created_at_utc.astimezone(dt.UTC).isoformat(),
+        }
+        for item in page.items
+    ]
+    next_cursor = page.next_cursor
+    budget_limited = False
+    payload: dict[str, object] = {
+        "items": items_list,
+        "next_cursor": next_cursor,
+        "response_budget_limited": budget_limited,
+    }
+    encoded_len = len(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+    if encoded_len > policy.max_response_bytes:
+        while items_list and encoded_len > policy.max_response_bytes:
+            items_list.pop()
+            budget_limited = True
+            if items_list:
+                last_raw = page.items[len(items_list) - 1]
+                ts_utc = last_raw.created_at_utc.astimezone(dt.UTC).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"
+                )
+                next_cursor = f"{ts_utc}|{str(last_raw.id)}"
+            else:
+                next_cursor = None
+            payload = {
+                "items": items_list,
+                "next_cursor": next_cursor,
+                "response_budget_limited": budget_limited,
+            }
+            encoded_len = len(
+                json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            )
+        if encoded_len > policy.max_response_bytes:
+            raise PayloadTooLargeError(
+                "Recommendation history response exceeds configured byte budget.",
+                context={"max_response_bytes": policy.max_response_bytes},
+            )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+def _serialize_impact_preview_payload(
+    receipt: Any,
+    *,
+    recommendation_set_id: str | None = None,
+    recommendation_id: str | None = None,
+    recommendation_rule_code: str | None = None,
+) -> dict[str, Any]:
+    res = receipt.result
+    return {
+        "preview_version": res.preview_version,
+        "recommendation_set_id": recommendation_set_id,
+        "recommendation_id": recommendation_id,
+        "recommendation_rule_code": recommendation_rule_code,
+        "dataset_id": str(res.dataset_id),
+        "materialization_id": str(res.materialization_id),
+        "input_artifact_id": str(res.input_artifact_id),
+        "input_artifact_sha256": res.input_artifact_sha256,
+        "configuration_fingerprint": res.configuration_fingerprint,
+        "execution_identity_fingerprint": res.execution_identity_fingerprint,
+        "summary": res.summary.to_canonical_dict(),
+        "input_schema": res.input_schema.to_canonical_dict(),
+        "predicted_output_schema": res.predicted_output_schema.to_canonical_dict(),
+        "warnings": list(res.warnings),
+        "limitations": list(res.limitations),
+        "duration_ms": receipt.duration_ms,
+        "sampled_peak_rss_bytes": receipt.sampled_peak_rss_bytes,
+        "authorization_required": True,
+        "authorization_issued": False,
+        "transformation_executed": False,
+    }
+
+
+@router.post(
+    "/profiles/{profile_id}/recommendations",
+    response_model=RecommendationSetSummaryResponse,
+    summary="Generate and persist deterministic recommendations for a verified v2 profile",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": RecommendationGenerateRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_profile_recommendations(
+    request: Request,
+    profile_id: str,
+) -> JSONResponse:
+    """Create or reuse an immutable recommendation set bound to verified profile evidence."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    _reject_unknown_query_params(request, frozenset())
+    raw_mapping = await _parse_strict_bounded_json_mapping(
+        request,
+        max_bytes=config.recommendation_policy.max_request_body_bytes,
+    )
+    try:
+        req_model = RecommendationGenerateRequest.model_validate(raw_mapping)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+    rec_config = RecommendationConfiguration(
+        config_version=req_model.config_version,
+        include_advisories=req_model.include_advisories,
+        max_recommendations=req_model.max_recommendations,
+    )
+    assessment_id = (
+        AssessmentId(req_model.assessment_id) if req_model.assessment_id is not None else None
+    )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    gen = await generate_and_persist_recommendations_async(
+        config,
+        sf,
+        profile_id=ProfileId(profile_id),
+        assessment_id=assessment_id,
+        configuration=rec_config,
+    )
+    payload = _enforce_transformation_response_budget(
+        _serialize_recommendation_summary_payload(gen.record, gen.result, reused=gen.reused),
+        max_bytes=config.recommendation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+        status_code=200 if gen.reused else 201,
+    )
+
+
+@router.get(
+    "/profiles/{profile_id}/recommendations",
+    response_model=RecommendationSetHistoryResponse,
+    summary="List bounded recommendation-set history for one profile",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_profile_recommendations(
+    request: Request,
+    profile_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> JSONResponse:
+    """List keyset-paginated recommendation set summaries for one profile."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor"}))
+    policy = config.recommendation_policy
+    effective_limit = policy.default_history_limit if limit is None else limit
+    cursor_created, cursor_id = _parse_recommendation_history_cursor(cursor)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_recommendation_sets_sync,
+        config,
+        sf,
+        profile_id=ProfileId(profile_id),
+        limit=effective_limit,
+        cursor_created_at=cursor_created,
+        cursor_id=cursor_id,
+    )
+    return _serialize_recommendation_history_response(request, config, page)
+
+
+@router.get(
+    "/materializations/{materialization_id}/recommendations",
+    response_model=RecommendationSetHistoryResponse,
+    summary="List bounded recommendation-set history for one materialization",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_materialization_recommendations(
+    request: Request,
+    materialization_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> JSONResponse:
+    """List keyset-paginated recommendation set summaries for one materialization."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor"}))
+    policy = config.recommendation_policy
+    effective_limit = policy.default_history_limit if limit is None else limit
+    cursor_created, cursor_id = _parse_recommendation_history_cursor(cursor)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_recommendation_sets_sync,
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        limit=effective_limit,
+        cursor_created_at=cursor_created,
+        cursor_id=cursor_id,
+    )
+    return _serialize_recommendation_history_response(request, config, page)
+
+
+@router.get(
+    "/recommendation-sets/{recommendation_set_id}",
+    response_model=RecommendationSetSummaryResponse,
+    summary="Retrieve one integrity-verified recommendation set summary",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_recommendation_set_summary(
+    request: Request,
+    recommendation_set_id: str,
+) -> JSONResponse:
+    """Verify persisted recommendation set integrity & ownership and return summary."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset())
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    rec, result = await asyncio.to_thread(
+        get_recommendation_set_summary_sync,
+        config,
+        sf,
+        recommendation_set_id=RecommendationSetId(recommendation_set_id),
+    )
+    payload = _enforce_transformation_response_budget(
+        _serialize_recommendation_summary_payload(rec, result),
+        max_bytes=config.recommendation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/recommendation-sets/{recommendation_set_id}/items",
+    response_model=RecommendationItemsResponse,
+    summary="Retrieve bounded paginated recommendation items for one recommendation set",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_recommendation_set_items(
+    request: Request,
+    recommendation_set_id: str,
+    limit: int | None = None,
+    offset: int = 0,
+    readiness: str | None = None,
+    classification: str | None = None,
+    scope: str | None = None,
+    column_name: str | None = None,
+    operation: str | None = None,
+) -> JSONResponse:
+    """Return filtered, offset-paginated, 1 MiB byte-budgeted recommendation items."""
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(
+        request,
+        frozenset(
+            {
+                "limit",
+                "offset",
+                "readiness",
+                "classification",
+                "scope",
+                "column_name",
+                "operation",
+            }
+        ),
+    )
+    policy = config.recommendation_policy
+    effective_limit = policy.default_item_limit if limit is None else limit
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    page = await asyncio.to_thread(
+        list_recommendation_set_items_sync,
+        config,
+        sf,
+        recommendation_set_id=RecommendationSetId(recommendation_set_id),
+        limit=effective_limit,
+        offset=offset,
+        readiness=readiness,
+        classification=classification,
+        scope=scope,
+        column_name=column_name,
+        operation=operation,
+    )
+    items = [item.to_canonical_dict() for item in page.items]
+    budget_limited = False
+    while items:
+        candidate: dict[str, object] = {
+            "recommendation_set_id": str(page.record.id),
+            "profile_id": str(page.record.profile_id),
+            "materialization_id": str(page.record.materialization_id),
+            "items": items,
+            "limit": page.limit,
+            "offset": page.offset,
+            "returned_count": len(items),
+            "total_count": page.total_count,
+            "unfiltered_total_count": page.unfiltered_total_count,
+            "has_more": page.offset + len(items) < page.total_count,
+            "next_offset": (
+                page.offset + len(items) if page.offset + len(items) < page.total_count else None
+            ),
+            "response_budget_limited": budget_limited,
+        }
+        raw_bytes = len(
+            json.dumps(candidate, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        )
+        if raw_bytes <= policy.max_response_bytes:
+            return _metadata_json_response(candidate, request_id=resolve_request_id(request))
+        budget_limited = True
+        items.pop()
+
+    empty_payload: dict[str, object] = {
+        "recommendation_set_id": str(page.record.id),
+        "profile_id": str(page.record.profile_id),
+        "materialization_id": str(page.record.materialization_id),
+        "items": [],
+        "limit": page.limit,
+        "offset": page.offset,
+        "returned_count": 0,
+        "total_count": page.total_count,
+        "unfiltered_total_count": page.unfiltered_total_count,
+        "has_more": page.has_more,
+        "next_offset": page.next_offset,
+        "response_budget_limited": budget_limited,
+    }
+    _enforce_transformation_response_budget(
+        empty_payload,
+        max_bytes=policy.max_response_bytes,
+    )
+    return _metadata_json_response(empty_payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/recommendation-sets/{recommendation_set_id}/items/{recommendation_id}/preview",
+    response_model=TransformationImpactPreviewResponse,
+    summary="Run a read-only impact preview for one verified executable recommendation item",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        408: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        499: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def post_recommendation_item_impact_preview(
+    request: Request,
+    recommendation_set_id: str,
+    recommendation_id: str,
+) -> JSONResponse:
+    """Validate persisted recommendation and simulate impact read-only without executing."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    _reject_unknown_query_params(request, frozenset())
+    raw_mapping = await _parse_strict_bounded_json_mapping(
+        request,
+        max_bytes=config.recommendation_policy.max_request_body_bytes,
+        allow_empty=True,
+    )
+    if raw_mapping:
+        raise InvalidInputError(
+            "Recommendation preview uses only persisted configuration and accepts an empty "
+            "object body."
+        )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    receipt = await preview_recommendation_item_impact_async(
+        config,
+        sf,
+        recommendation_set_id=RecommendationSetId(recommendation_set_id),
+        recommendation_id=recommendation_id,
+    )
+    payload = _enforce_transformation_response_budget(
+        _serialize_impact_preview_payload(
+            receipt,
+            recommendation_set_id=str(receipt.recommendation_set_id),
+            recommendation_id=receipt.recommendation_id,
+            recommendation_rule_code=receipt.recommendation_rule_code,
+        ),
+        max_bytes=config.transformation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/materializations/{materialization_id}/transformations/preview",
+    response_model=TransformationImpactPreviewResponse,
+    summary="Run a read-only impact preview for a proposed Part 3.3 transformation config",
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        408: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        499: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": TransformationPlanRequest.model_json_schema(),
+                }
+            },
+        }
+    },
+)
+async def post_transformation_impact_preview(
+    request: Request,
+    materialization_id: str,
+) -> JSONResponse:
+    """Simulate a valid Part 3.3 transformation read-only in a supervised worker."""
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    _reject_unknown_query_params(request, frozenset())
+    raw_mapping = await _parse_strict_bounded_json_mapping(
+        request,
+        max_bytes=config.transformation_policy.max_request_body_bytes,
+    )
+    extra_keys = set(raw_mapping.keys()) - {"configuration"}
+    if extra_keys or not isinstance(raw_mapping.get("configuration"), dict):
+        raise InvalidInputError(
+            "Transformation impact preview body requires only a 'configuration' object."
+        )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    receipt = await preview_transformation_impact_async(
+        config,
+        sf,
+        materialization_id=MaterializationId(materialization_id),
+        raw_config=raw_mapping["configuration"],
+    )
+    payload = _enforce_transformation_response_budget(
+        _serialize_impact_preview_payload(receipt),
+        max_bytes=config.transformation_policy.max_response_bytes,
+    )
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+def _serialize_pipeline_record(record: Any) -> dict[str, Any]:
+    return {
+        "pipeline_id": str(record.id),
+        "name": record.name,
+        "description": record.description,
+        "schema_version": record.schema_version,
+        "created_at_utc": record.created_at_utc.astimezone(dt.UTC).isoformat(),
+        "updated_at_utc": record.updated_at_utc.astimezone(dt.UTC).isoformat(),
+    }
+
+
+def _serialize_pipeline_version_record(record: Any) -> dict[str, Any]:
+    return {
+        "pipeline_id": str(record.pipeline_id),
+        "version_id": str(record.id),
+        "version_number": record.version_number,
+        "approval_status": str(record.approval_status),
+        "step_count": record.step_count,
+        "expected_input_schema_fingerprint": record.expected_input_schema_fingerprint,
+        "predicted_output_schema_fingerprint": record.predicted_output_schema_fingerprint,
+        "definition_fingerprint": record.definition_fingerprint,
+        "notes": record.notes,
+        "approval_decision_id": record.approval_decision_id,
+        "approved_at_utc": (
+            record.approved_at_utc.astimezone(dt.UTC).isoformat()
+            if record.approved_at_utc is not None
+            else None
+        ),
+        "rejected_at_utc": (
+            record.rejected_at_utc.astimezone(dt.UTC).isoformat()
+            if record.rejected_at_utc is not None
+            else None
+        ),
+        "retired_at_utc": (
+            record.retired_at_utc.astimezone(dt.UTC).isoformat()
+            if record.retired_at_utc is not None
+            else None
+        ),
+        "created_at_utc": record.created_at_utc.astimezone(dt.UTC).isoformat(),
+    }
+
+
+@router.post(
+    "/pipelines",
+    response_model=PipelineCreateResponse,
+    status_code=201,
+    summary="Create a reusable pipeline container",
+)
+async def post_pipeline(request: Request) -> JSONResponse:
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    body = await _parse_bounded_json_body(
+        request,
+        PipelineCreateRequest,
+        max_bytes=config.pipeline_policy.max_request_body_bytes,
+    )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    record = await asyncio.to_thread(
+        create_pipeline_sync,
+        config,
+        sf,
+        pipeline_id=PipelineId(body.pipeline_id),
+        name=body.name,
+        description=body.description,
+    )
+    payload = _serialize_pipeline_record(record)
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+        status_code=201,
+    )
+
+
+@router.get(
+    "/pipelines",
+    response_model=PipelineListResponse,
+    summary="List reusable pipelines",
+)
+async def get_pipelines(
+    request: Request,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit", "cursor"}))
+    policy = config.pipeline_policy
+    effective_limit = policy.default_list_limit if limit is None else limit
+    if isinstance(effective_limit, bool) or not 1 <= effective_limit <= policy.max_list_limit:
+        raise InvalidInputError(
+            "Pipeline list limit is outside the configured range.",
+            context={"field": "limit"},
+        )
+    cursor_created: dt.datetime | None = None
+    cursor_id: str | None = None
+    if cursor is not None:
+        parts = cursor.split("|", 1)
+        if len(parts) != 2 or not parts[0].endswith("Z"):
+            raise InvalidInputError("Invalid pipeline list cursor.")
+        cursor_created = dt.datetime.fromisoformat(parts[0])
+        cursor_id = parts[1]
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    items, has_more = await asyncio.to_thread(
+        list_pipelines_sync,
+        sf,
+        limit=effective_limit,
+        cursor_created_at=cursor_created,
+        cursor_id=cursor_id,
+    )
+    payload_items = [_serialize_pipeline_record(item) for item in items]
+    next_cursor = None
+    if has_more and items:
+        last = items[-1]
+        ts = last.created_at_utc.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        next_cursor = f"{ts}|{str(last.id)}"
+    payload: dict[str, Any] = {"items": payload_items, "next_cursor": next_cursor}
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/pipelines/{pipeline_id}",
+    response_model=PipelineDetailResponse,
+    summary="Get a pipeline and bounded immutable version list",
+)
+async def get_pipeline(
+    request: Request, pipeline_id: str, limit: int | None = None
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    _reject_unknown_query_params(request, frozenset({"limit"}))
+    policy = config.pipeline_policy
+    effective_limit = policy.default_list_limit if limit is None else limit
+    if isinstance(effective_limit, bool) or not 1 <= effective_limit <= policy.max_list_limit:
+        raise InvalidInputError(
+            "Pipeline version limit is outside the configured range.",
+            context={"field": "limit"},
+        )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    bundle = await asyncio.to_thread(
+        get_pipeline_sync,
+        sf,
+        pipeline_id=PipelineId(pipeline_id),
+        limit=effective_limit,
+    )
+    if bundle is None:
+        raise ResourceNotFoundError(
+            "Requested pipeline was not found.",
+            context={"entity_type": "pipeline"},
+        )
+    pipe, versions, total = bundle
+    payload = {
+        **_serialize_pipeline_record(pipe),
+        "pipeline_id": str(pipe.id),
+        "versions": [_serialize_pipeline_version_record(version) for version in versions],
+        "total_versions": total,
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/pipelines/{pipeline_id}/versions",
+    response_model=PipelineVersionResponse,
+    status_code=201,
+    summary="Create an immutable pipeline version draft",
+)
+async def post_pipeline_version(request: Request, pipeline_id: str) -> JSONResponse:
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    body = await _parse_bounded_json_body(
+        request,
+        PipelineVersionCreateRequest,
+        max_bytes=config.pipeline_policy.max_request_body_bytes,
+    )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    version_payload: dict[str, Any] = {
+        "schema_version": "pipeline_version_v1",
+        "state": "draft",
+        "notes": body.notes,
+        "expected_input_schema": body.expected_input_schema,
+        "steps": body.steps,
+    }
+    if body.quality_contract is not None:
+        version_payload["quality_contract"] = body.quality_contract.model_dump(exclude_none=True)
+    _, domain_version = await asyncio.to_thread(
+        create_pipeline_version_sync,
+        config,
+        sf,
+        pipeline_id=PipelineId(pipeline_id),
+        version_id=PipelineVersionId(body.version_id),
+        raw_version_payload=version_payload,
+    )
+    bundle = await asyncio.to_thread(
+        get_pipeline_version_sync,
+        sf,
+        version_id=domain_version.version_id,
+    )
+    if bundle is None:
+        raise ResourceNotFoundError("Created pipeline version was not found.")
+    _, version_record, _, _ = bundle
+    payload = _serialize_pipeline_version_record(version_record)
+    return _metadata_json_response(
+        payload,
+        request_id=resolve_request_id(request),
+        status_code=201,
+    )
+
+
+@router.get(
+    "/pipelines/{pipeline_id}/versions/{version_id}",
+    response_model=dict,
+    summary="Get a pipeline version and approval history",
+)
+async def get_pipeline_version(request: Request, pipeline_id: str, version_id: str) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    bundle = await asyncio.to_thread(
+        get_pipeline_version_sync,
+        sf,
+        version_id=PipelineVersionId(version_id),
+    )
+    if bundle is None:
+        raise ResourceNotFoundError(
+            "Requested pipeline version was not found.",
+            context={"entity_type": "pipeline_version"},
+        )
+    pipe, version_record, domain_version, decisions = bundle
+    if str(pipe.id) != pipeline_id:
+        raise StateConflictError("Pipeline version does not belong to the requested pipeline.")
+    payload: dict[str, Any] = {
+        "pipeline": _serialize_pipeline_record(pipe),
+        "version": _serialize_pipeline_version_record(version_record),
+        "quality_contract": (
+            domain_version.quality_contract.to_canonical_dict()
+            if (
+                domain_version.quality_contract.rules
+                or domain_version.quality_contract.is_v2
+                or domain_version.quality_contract.duplicate_handling is not None
+            )
+            else None
+        ),
+        "approval_history": [
+            {
+                "decision_id": decision.id,
+                "pipeline_id": str(decision.pipeline_id),
+                "version_id": str(decision.version_id),
+                "version_number": decision.version_number,
+                "definition_fingerprint": decision.definition_fingerprint,
+                "previous_status": str(decision.previous_status),
+                "new_status": str(decision.new_status),
+                "explicit_confirmation": decision.explicit_confirmation,
+                "reason_code": decision.reason_code,
+                "decision_note": decision.decision_note,
+                "decided_by": decision.decided_by,
+                "decided_at_utc": decision.decided_at_utc.astimezone(dt.UTC).isoformat(),
+            }
+            for decision in decisions
+        ],
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/pipelines/{pipeline_id}/versions/{version_id}/schema-drift",
+    response_model=dict,
+    summary="Inspect incoming canonical schema drift against a pipeline version (read-only)",
+)
+async def get_pipeline_schema_drift(
+    request: Request,
+    pipeline_id: str,
+    version_id: str,
+    materialization_id: str,
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    report = await asyncio.to_thread(
+        inspect_pipeline_schema_drift_sync,
+        config,
+        sf,
+        pipeline_id=PipelineId(pipeline_id),
+        version_id=PipelineVersionId(version_id),
+        materialization_id=MaterializationId(materialization_id),
+    )
+    return _metadata_json_response(
+        report.to_canonical_dict(),
+        request_id=resolve_request_id(request),
+    )
+
+
+@router.post(
+    "/pipelines/{pipeline_id}/versions/{version_id}/recovery-decision",
+    response_model=dict,
+    summary="Record an explicit human approve/reject schema-drift recovery decision",
+)
+async def decide_pipeline_recovery(
+    request: Request,
+    pipeline_id: str,
+    version_id: str,
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    expected_token = cast(str, request.app.state.mutation_token)
+    verify_mutation_request(request, config, expected_token=expected_token)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise InvalidInputError("Recovery decision body must be a JSON object.")
+    raw_mapping = body.get("proposed_mapping")
+    if not isinstance(raw_mapping, dict):
+        raise InvalidInputError("proposed_mapping must be a JSON object.")
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    signing_secret = cast(bytes, getattr(request.app.state, "pipeline_signing_secret", b""))
+    result = await asyncio.to_thread(
+        decide_pipeline_recovery_sync,
+        config,
+        sf,
+        pipeline_id=PipelineId(pipeline_id),
+        version_id=PipelineVersionId(version_id),
+        materialization_id=MaterializationId(str(body.get("materialization_id", ""))),
+        proposed_mapping=raw_mapping,
+        decision=str(body.get("decision", "")),
+        explicit_confirmation=body.get("explicit_confirmation") is True,
+        decided_by=str(body.get("decided_by", "")),
+        decision_note=str(body.get("decision_note", "")),
+        recovery_id=(str(body["recovery_id"]) if body.get("recovery_id") is not None else None),
+        signing_secret=signing_secret,
+    )
+    payload = result.record.to_canonical_dict()
+    if result.recovery_token is not None:
+        payload["recovery_token"] = result.recovery_token
+    if result.mapped_schema_fingerprint is not None:
+        payload["mapped_schema_fingerprint"] = result.mapped_schema_fingerprint
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/pipelines/{pipeline_id}/versions/{version_id}/execute-recovery",
+    response_model=dict,
+    summary="Execute an approved pipeline version with a consumed drift-recovery mapping",
+)
+async def execute_pipeline_recovery(
+    request: Request,
+    pipeline_id: str,
+    version_id: str,
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    expected_token = cast(str, request.app.state.mutation_token)
+    verify_mutation_request(request, config, expected_token=expected_token)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise InvalidInputError("Recovery execution body must be a JSON object.")
+    raw_mapping = body.get("proposed_mapping")
+    if not isinstance(raw_mapping, dict):
+        raise InvalidInputError("proposed_mapping must be a JSON object.")
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    signing_secret = cast(bytes, getattr(request.app.state, "pipeline_signing_secret", b""))
+    receipt = await asyncio.to_thread(
+        execute_pipeline_with_recovery_sync,
+        config,
+        sf,
+        pipeline_id=PipelineId(pipeline_id),
+        version_id=PipelineVersionId(version_id),
+        materialization_id=MaterializationId(str(body.get("materialization_id", ""))),
+        recovery_id=str(body.get("recovery_id", "")),
+        recovery_token=str(body.get("recovery_token", "")),
+        proposed_mapping=raw_mapping,
+        explicit_confirmation=body.get("explicit_confirmation") is True,
+        signing_secret=signing_secret,
+    )
+    payload: dict[str, Any] = {
+        "execution_id": str(receipt.execution_id),
+        "pipeline_id": str(receipt.pipeline_id),
+        "version_id": str(receipt.version_id),
+        "version_number": receipt.version_number,
+        "definition_fingerprint": receipt.definition_fingerprint,
+        "dataset_id": str(receipt.dataset_id),
+        "source_snapshot_id": str(receipt.source_snapshot_id),
+        "materialization_id": str(receipt.materialization_id),
+        "output_artifact_id": str(receipt.output_artifact_id),
+        "output_relative_path": receipt.output_relative_path,
+        "output_sha256_hex": receipt.output_sha256_hex,
+        "output_byte_size": receipt.output_byte_size,
+        "output_representation_version": receipt.output_representation_version,
+        "output_schema_fingerprint": receipt.output_schema_fingerprint,
+        "integrity_verified": receipt.integrity_verified,
+        "completed_at_utc": receipt.completed_at_utc.astimezone(dt.UTC).isoformat(),
+        "quality_contract_result": (
+            receipt.quality_contract_result.to_canonical_dict()
+            if receipt.quality_contract_result is not None
+            else None
+        ),
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.get(
+    "/pipelines/{pipeline_id}/versions/{version_id}/recovery-approvals/{recovery_id}",
+    response_model=dict,
+    summary="Get a persisted human-approved schema-drift recovery decision",
+)
+async def get_pipeline_recovery_approval(
+    request: Request,
+    pipeline_id: str,
+    version_id: str,
+    recovery_id: str,
+) -> JSONResponse:
+    config: AppConfig = request.app.state.config
+    verify_metadata_read_request(request, config)
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    record = await asyncio.to_thread(
+        get_pipeline_recovery_approval_sync,
+        sf,
+        recovery_id=recovery_id,
+    )
+    if record is None:
+        raise ResourceNotFoundError(
+            "Requested recovery approval was not found.",
+            context={"entity_type": "recovery_approval"},
+        )
+    if str(record.pipeline_id) != pipeline_id or str(record.version_id) != version_id:
+        raise StateConflictError(
+            "Recovery approval does not belong to the requested pipeline version."
+        )
+    return _metadata_json_response(
+        record.to_canonical_dict(),
+        request_id=resolve_request_id(request),
+    )
+
+
+@router.post(
+    "/pipelines/{pipeline_id}/versions/{version_id}/approval",
+    response_model=PipelineApprovalDecisionResponse,
+    summary="Explicitly approve, reject, or retire one immutable pipeline version",
+)
+async def post_pipeline_approval(
+    request: Request,
+    pipeline_id: str,
+    version_id: str,
+) -> JSONResponse:
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    body = await _parse_bounded_json_body(
+        request,
+        PipelineApprovalDecisionRequest,
+        max_bytes=config.pipeline_policy.max_request_body_bytes,
+    )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    bundle = await asyncio.to_thread(
+        get_pipeline_version_sync,
+        sf,
+        version_id=PipelineVersionId(version_id),
+    )
+    if bundle is None:
+        raise ResourceNotFoundError("Requested pipeline version was not found.")
+    pipe, _, _, _ = bundle
+    if str(pipe.id) != pipeline_id:
+        raise StateConflictError("Pipeline version does not belong to the requested pipeline.")
+    target_status = PipelineVersionApprovalStatus(body.target_status)
+    _, _, decision = await asyncio.to_thread(
+        apply_pipeline_governance_decision_sync,
+        sf,
+        version_id=PipelineVersionId(version_id),
+        decision_id=f"pad_{uuid4().hex[:24]}",
+        target_status=target_status,
+        explicit_confirmation=body.explicit_confirmation,
+        expected_definition_fingerprint=body.expected_definition_fingerprint,
+        reason_code=body.reason_code,
+        decision_note=body.decision_note,
+        decided_by=body.decided_by,
+    )
+    payload = {
+        "decision_id": decision.id,
+        "pipeline_id": str(decision.pipeline_id),
+        "version_id": str(decision.version_id),
+        "version_number": decision.version_number,
+        "definition_fingerprint": decision.definition_fingerprint,
+        "previous_status": str(decision.previous_status),
+        "new_status": str(decision.new_status),
+        "explicit_confirmation": decision.explicit_confirmation,
+        "reason_code": decision.reason_code,
+        "decision_note": decision.decision_note,
+        "decided_by": decision.decided_by,
+        "decided_at_utc": decision.decided_at_utc.astimezone(dt.UTC).isoformat(),
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/pipelines/{pipeline_id}/versions/{version_id}/authorize",
+    response_model=PipelineAuthorizationResponse,
+    summary="Authorize exact approved pipeline version execution for one canonical materialization",
+)
+async def post_pipeline_authorization(
+    request: Request,
+    pipeline_id: str,
+    version_id: str,
+) -> JSONResponse:
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    body = await _parse_bounded_json_body(
+        request,
+        PipelineAuthorizationRequest,
+        max_bytes=config.pipeline_policy.max_request_body_bytes,
+    )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    bundle = await asyncio.to_thread(
+        get_pipeline_version_sync,
+        sf,
+        version_id=PipelineVersionId(version_id),
+    )
+    if bundle is None:
+        raise ResourceNotFoundError("Requested pipeline version was not found.")
+    pipe, _, trusted_version, _ = bundle
+    if str(pipe.id) != pipeline_id:
+        raise StateConflictError("Pipeline version does not belong to the requested pipeline.")
+    grant = await asyncio.to_thread(
+        authorize_pipeline_sync,
+        config,
+        sf,
+        pipeline_version=trusted_version,
+        materialization_id=MaterializationId(body.materialization_id),
+        explicit_confirmation=body.explicit_confirmation,
+        signing_secret=cast(
+            bytes,
+            getattr(request.app.state, "pipeline_signing_secret", b""),
+        ),
+    )
+    assert isinstance(grant, PipelineAuthorizationGrant)
+    payload: dict[str, Any] = {
+        "confirmation_token": grant.confirmation_token,
+        "token_version": grant.token_version,
+        "purpose": grant.purpose,
+        "pipeline_id": str(grant.pipeline_id),
+        "version_id": str(grant.version_id),
+        "version_number": grant.version_number,
+        "definition_fingerprint": grant.definition_fingerprint,
+        "dataset_id": str(grant.dataset_id),
+        "source_snapshot_id": str(grant.source_snapshot_id),
+        "materialization_id": str(grant.materialization_id),
+        "input_artifact_id": str(grant.input_artifact_id),
+        "input_artifact_sha256": grant.input_artifact_sha256,
+        "input_schema_fingerprint": grant.input_schema_fingerprint,
+        "output_schema_fingerprint": grant.output_schema_fingerprint,
+        "explicit_confirmation": True,
+        "issued_at_utc": grant.issued_at_utc.isoformat(),
+        "expires_at_utc": grant.expires_at_utc.isoformat(),
+        "ttl_seconds": grant.ttl_seconds,
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))
+
+
+@router.post(
+    "/pipelines/{pipeline_id}/versions/{version_id}/execute",
+    response_model=PipelineExecutionResponse,
+    summary="Atomically consume authorization and execute one exact approved pipeline version",
+)
+async def post_pipeline_execution(
+    request: Request,
+    pipeline_id: str,
+    version_id: str,
+) -> JSONResponse:
+    request.state.apply_metadata_read_headers = True
+    config: AppConfig = request.app.state.config
+    verify_mutation_request(
+        request,
+        config,
+        expected_token=cast(str, getattr(request.app.state, "mutation_token", "")),
+    )
+    body = await _parse_bounded_json_body(
+        request,
+        PipelineExecutionRequest,
+        max_bytes=config.pipeline_policy.max_request_body_bytes,
+    )
+    sf = cast(DbSessionFactory | None, getattr(request.app.state, "session_factory", None))
+    bundle = await asyncio.to_thread(
+        get_pipeline_version_sync,
+        sf,
+        version_id=PipelineVersionId(version_id),
+    )
+    if bundle is None:
+        raise ResourceNotFoundError("Requested pipeline version was not found.")
+    pipe, _, trusted_version, _ = bundle
+    if str(pipe.id) != pipeline_id:
+        raise StateConflictError("Pipeline version does not belong to the requested pipeline.")
+    receipt = await asyncio.to_thread(
+        execute_authorized_pipeline_sync,
+        config,
+        sf,
+        pipeline_version=trusted_version,
+        materialization_id=MaterializationId(body.materialization_id),
+        confirmation_token=body.confirmation_token,
+        explicit_confirmation=body.explicit_confirmation,
+        signing_secret=cast(
+            bytes,
+            getattr(request.app.state, "pipeline_signing_secret", b""),
+        ),
+    )
+    payload: dict[str, Any] = {
+        "execution_id": str(receipt.execution_id),
+        "pipeline_id": str(receipt.pipeline_id),
+        "version_id": str(receipt.version_id),
+        "version_number": receipt.version_number,
+        "definition_fingerprint": receipt.definition_fingerprint,
+        "dataset_id": str(receipt.dataset_id),
+        "source_snapshot_id": str(receipt.source_snapshot_id),
+        "materialization_id": str(receipt.materialization_id),
+        "output_artifact_id": str(receipt.output_artifact_id),
+        "output_relative_path": receipt.output_relative_path,
+        "output_sha256_hex": receipt.output_sha256_hex,
+        "output_byte_size": receipt.output_byte_size,
+        "output_representation_version": receipt.output_representation_version,
+        "output_schema_fingerprint": receipt.output_schema_fingerprint,
+        "integrity_verified": receipt.integrity_verified,
+        "completed_at_utc": receipt.completed_at_utc.astimezone(dt.UTC).isoformat(),
+        "quality_contract_result": (
+            receipt.quality_contract_result.to_canonical_dict()
+            if receipt.quality_contract_result is not None
+            else None
+        ),
+    }
+    return _metadata_json_response(payload, request_id=resolve_request_id(request))

@@ -8,9 +8,9 @@
 |---|---|---|---|
 | DF-T001 | Valid decimal conversion | Exact decimal value preserved | NOT IMPLEMENTED |
 | DF-T002 | Invalid decimal conversion | Original value quarantined | NOT IMPLEMENTED |
-| DF-T003 | Critical contract violation | Publication blocked | NOT IMPLEMENTED |
-| DF-T004 | Standard quarantine exceeds threshold | Publication blocked | NOT IMPLEMENTED |
-| DF-T005 | Standard quarantine equals threshold | Threshold check passes | NOT IMPLEMENTED |
+| DF-T003 | Critical contract violation | Publication blocked | IMPLEMENTED — focused pipeline execution suite verifies Critical violation blocks artifact registration |
+| DF-T004 | Standard quarantine exceeds threshold | Publication blocked | IMPLEMENTED WITH 0% MVP boundary — focused tests verify any Standard violation exceeds the fixed 0% tolerance and blocks publication; actual quarantine artifacts remain deferred |
+| DF-T005 | Standard quarantine equals threshold | Threshold check passes | IMPLEMENTED — focused tests verify a Standard contract with zero violating source records passes the fixed 0% threshold |
 | DF-T006 | Identical duplicate records | Approved removal recorded | NOT IMPLEMENTED |
 | DF-T007 | Conflicting transaction IDs | All conflicting records quarantined | NOT IMPLEMENTED |
 | DF-T008 | Compatible column rename | Execution awaits approval | NOT IMPLEMENTED |
@@ -20,4 +20,4 @@
 | DF-T012 | Output filename collision | Existing output never overwritten | NOT IMPLEMENTED |
 | DF-T013 | Complete dataset deletion | Associated data artifacts removed | NOT IMPLEMENTED |
 | DF-T014 | Deletion audit inspection | No sensitive source information retained | NOT IMPLEMENTED |
-| DF-T015 | All records quarantined | Publication blocked | NOT IMPLEMENTED |
+| DF-T015 | All records quarantined | Publication blocked | IMPLEMENTED AT THE PART 5.1 BLOCKING BOUNDARY — Critical or Standard violations for the complete affected record set block publication; quarantine artifacts remain deferred |

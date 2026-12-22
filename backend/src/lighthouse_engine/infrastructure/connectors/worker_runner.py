@@ -145,7 +145,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Configure Polars thread pool BEFORE importing Polars anywhere in worker process.
     policy_block = (
-        req.get("transformation_policy")
+        req.get("pipeline_policy")
+        or req.get("transformation_policy")
         or req.get("profiling_policy")
         or req.get("preview_policy")
         or req.get("connector_policy")
@@ -169,6 +170,201 @@ def main(argv: list[str] | None = None) -> int:
     from lighthouse_engine.infrastructure.connectors.xlsx_connector import extract_xlsx_to_parquet
 
     try:
+        if req.get("operation") == "pipeline_execution":
+            import polars as pl
+
+            from lighthouse_engine.domain.identifiers import (
+                ArtifactId,
+                DatasetId,
+                MaterializationId,
+                SnapshotId,
+            )
+            from lighthouse_engine.domain.pipelines import (
+                PipelineVersionDefinition,
+                transformation_schema_from_mapping,
+            )
+            from lighthouse_engine.domain.transformations import (
+                CANONICAL_REPRESENTATION_VERSION,
+                TransformationInputIdentity,
+            )
+            from lighthouse_engine.errors import PayloadTooLargeError
+            from lighthouse_engine.infrastructure.pipelines import (
+                execute_linear_pipeline,
+                write_pipeline_outputs_in_staging,
+            )
+
+            p_policy = req["pipeline_policy"]
+            release_path = staging_dir / ".pipeline_job_release"
+            deadline = __import__("time").monotonic() + 30.0
+            while not release_path.is_file():
+                if __import__("time").monotonic() > deadline:
+                    raise LighthouseError(
+                        "Pipeline worker startup handshake timed out.",
+                        internal_detail="startup_handshake",
+                    )
+                __import__("time").sleep(0.01)
+
+            if req.get("protocol_version") != "lh_pipeline_worker_v1":
+                raise LighthouseError(
+                    "Unsupported pipeline worker protocol.",
+                    internal_detail="protocol_version",
+                )
+
+            parquet_path = Path(req["parquet_path"])
+            out_parquet_path = Path(req["output_parquet_path"])
+
+            preflight_schema = pl.read_parquet_schema(parquet_path)
+            if len(preflight_schema) > int(p_policy["max_columns"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds configured column limit for pipeline execution.",
+                    context={"max_columns": int(p_policy["max_columns"])},
+                )
+            lf = pl.scan_parquet(parquet_path)
+            actual_rows = int(lf.select(pl.len()).collect().item())
+            if actual_rows > int(p_policy["max_rows"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds configured row limit for pipeline execution.",
+                    context={"max_rows": int(p_policy["max_rows"])},
+                )
+            if actual_rows * len(preflight_schema) > int(p_policy["max_cells"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds configured cell limit for pipeline execution.",
+                    context={"max_cells": int(p_policy["max_cells"])},
+                )
+            byte_exprs = [
+                pl.nth(idx).str.len_bytes().cast(pl.UInt64).sum()
+                for idx in range(len(preflight_schema))
+            ]
+            decoded_bytes = (
+                sum(int(v) for v in lf.select(*byte_exprs).collect().row(0)) if byte_exprs else 0
+            )
+            if decoded_bytes > int(p_policy["max_decoded_utf8_bytes"]):
+                raise PayloadTooLargeError(
+                    "Canonical input exceeds decoded UTF-8 byte limit for pipeline execution.",
+                    context={"max_decoded_utf8_bytes": int(p_policy["max_decoded_utf8_bytes"])},
+                )
+
+            in_schema = transformation_schema_from_mapping(req["input_schema"])
+            if in_schema.representation_version != CANONICAL_REPRESENTATION_VERSION:
+                raise LighthouseError(
+                    "Unsupported pipeline input schema version.",
+                    internal_detail="input_representation_version",
+                )
+            pipeline_version = PipelineVersionDefinition.from_mapping(req["pipeline_version"])
+            id_raw = req["input_identity"]
+            in_identity = TransformationInputIdentity(
+                dataset_id=DatasetId(str(id_raw["dataset_id"])),
+                input_artifact_id=ArtifactId(str(id_raw["input_artifact_id"])),
+                input_artifact_sha256=str(id_raw["input_artifact_sha256"]),
+                input_representation_version=str(id_raw["input_representation_version"]),
+                input_schema_fingerprint=str(id_raw["input_schema_fingerprint"]),
+                source_snapshot_id=SnapshotId(str(id_raw["source_snapshot_id"])),
+                source_materialization_id=MaterializationId(
+                    str(id_raw["source_materialization_id"])
+                ),
+            )
+
+            in_frame = pl.read_parquet(parquet_path)
+            raw_mapping = req.get("approved_column_mapping")
+            if raw_mapping is not None:
+                if not isinstance(raw_mapping, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in raw_mapping.items()
+                ):
+                    raise ValueError("Invalid approved_column_mapping in worker request.")
+                if set(raw_mapping.keys()) != set(in_frame.columns):
+                    raise ValueError(
+                        "approved_column_mapping does not match incoming Parquet columns."
+                    )
+                if len(set(raw_mapping.values())) != len(raw_mapping):
+                    raise ValueError("approved_column_mapping target columns are not unique.")
+                expected_order = [col.name for col in in_schema.columns]
+                if set(raw_mapping.values()) != set(expected_order):
+                    raise ValueError(
+                        "approved_column_mapping targets disagree with mapped input schema."
+                    )
+                in_frame = in_frame.rename(raw_mapping).select(expected_order)
+            pip_result = execute_linear_pipeline(
+                in_frame,
+                pipeline_version=pipeline_version,
+                input_schema=in_schema,
+                input_identity=in_identity,
+                max_steps=int(p_policy["max_steps"]),
+                max_rows=int(p_policy["max_rows"]),
+                max_columns=int(p_policy["max_columns"]),
+                max_cells=int(p_policy["max_cells"]),
+                max_decoded_utf8_bytes=int(p_policy["max_decoded_utf8_bytes"]),
+                max_inline_lineage_rows=int(p_policy["max_inline_lineage_rows"]),
+                max_lineage_bytes=int(p_policy["max_lineage_bytes"]),
+            )
+            from lighthouse_engine.infrastructure.pipelines import (
+                StagedStepLineageFile,
+                write_pipeline_v2_evidence_in_staging,
+            )
+
+            v2_eval = pip_result.quality_contract_v2_evaluation
+            staged_evidence = (
+                write_pipeline_v2_evidence_in_staging(
+                    v2_eval,
+                    staging_dir=staging_dir,
+                    max_evidence_parquet_bytes=int(p_policy["max_lineage_parquet_bytes"]),
+                )
+                if v2_eval is not None
+                else ()
+            )
+            staged_sidecars: tuple[StagedStepLineageFile, ...] = ()
+            if v2_eval is not None and not v2_eval.result.publishable:
+                out_size = 0
+                out_sha = ""
+            else:
+                out_size, out_sha, staged_sidecars = write_pipeline_outputs_in_staging(
+                    pip_result,
+                    staging_dir=staging_dir,
+                    output_parquet_path=out_parquet_path,
+                    max_output_parquet_bytes=int(p_policy["max_output_parquet_bytes"]),
+                    max_lineage_parquet_bytes=int(p_policy["max_lineage_parquet_bytes"]),
+                )
+            _write_result_atomically(
+                res_path,
+                {
+                    "ok": True,
+                    "protocol_version": "lh_pipeline_worker_v1",
+                    "output_representation_version": (
+                        pip_result.output_schema.representation_version
+                    ),
+                    "output_schema": pip_result.output_schema.to_canonical_dict(),
+                    "output_schema_fingerprint": pip_result.output_schema.schema_fingerprint(),
+                    "output_byte_size": out_size,
+                    "output_sha256_hex": out_sha,
+                    "provenance": pip_result.provenance.to_canonical_dict(),
+                    "quality_contract_result": (
+                        pip_result.quality_contract_result.to_canonical_dict()
+                        if pip_result.quality_contract_result is not None
+                        else None
+                    ),
+                    "sidecar_lineages": [
+                        {
+                            "step_index": sc.step_index,
+                            "step_id": sc.step_id,
+                            "staged_relpath": sc.staged_relpath,
+                            "byte_size": sc.byte_size,
+                            "sha256_hex": sc.sha256_hex,
+                        }
+                        for sc in staged_sidecars
+                    ],
+                    "evidence_files": [
+                        {
+                            "evidence_role": ev.evidence_role,
+                            "staged_relpath": ev.staged_relpath,
+                            "byte_size": ev.byte_size,
+                            "sha256_hex": ev.sha256_hex,
+                        }
+                        for ev in staged_evidence
+                    ],
+                    "sampled_peak_rss_bytes": _sample_self_peak_rss_bytes(),
+                },
+            )
+            return 0
+
         if req.get("operation") == "impact_preview":
             import polars as pl
 

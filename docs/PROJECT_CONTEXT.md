@@ -63,7 +63,7 @@ Provide a local-first, single-user reliability platform where recurring CSV and 
 
 ## Current Development Stage & User Research Gate
 
-- **Current stage**: Phase 1 — Production Foundation (`Parts 1.1–1.4.4`), Phase 2 — Ingestion/Connectors/Management/Previews/Deletion (`Parts 2.1–2.4.3`), and Phase 3.1–3.2 — Data Profiling & Quality Assessment (`Parts 3.1.1–3.2.3`, accepted for documented Windows scope), plus `Part 3.3.1`–`3.3.3` Safe Transformation Foundation & internal execution (COMPLETE — accepted with documented Windows development scope warnings) and `Part 3.3.4` Production Transformation Integration & Final Acceptance (`COMPLETE WITH WARNINGS — pending developer acceptance`) are in place; `Part 3.4+` (recommendations, pipelines, quarantine, recovery), `Phase 6` feature UI, real-POSIX hard-link verification, and `DF-T001`–`DF-T015` remain unimplemented.
+- **Current stage**: Phases 1–3 and Parts 4.1–4.4 are in place; Part 4.4 is complete with warnings for unverified native-POSIX behavior, the unresolved historical Windows staged-Parquet `FileNotFoundError`, and unavailable migration release evidence. Phase 5+, Phase 6 feature UI, real-POSIX hard-link verification, and `DF-T001`–`DF-T015` remain unimplemented.
 - **User research gate**: At least **ten potential users** must be contacted before production UI development begins (Phase 1.4). All outreach results—including unsuccessful attempts—must be recorded honestly.
 
 ## Career & Portfolio Objectives

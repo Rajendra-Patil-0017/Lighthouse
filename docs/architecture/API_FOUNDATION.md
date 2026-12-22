@@ -1,6 +1,6 @@
-# Lighthouse API Foundation (`Part 1.2` + `Parts 2.1–2.4.3` + `Part 3.1` + `Part 3.2` + `Part 3.3`)
+# Lighthouse API Foundation (`Part 1.2` + `Parts 2.1–2.4.3` + `Part 3.1` + `Part 3.2` + `Part 3.3` + `Part 3.4` + `Part 4`)
 
-> **Scope notice:** Parts 1.2–1.3, Parts 2.1–2.4.3 (HTTP transport, SQLite/Alembic persistence, local mutation security, secure raw CSV/XLSX ingestion, connector discovery, isolated canonical Parquet materialization, read-only metadata APIs, bounded previews, deletion planning/authorization, and crash-safe execution), Part 3.1 (Data Profiling Engine), Part 3.2 (Quality Assessment Engine), and Part 3.3 (Safe Data Transformation Foundation, Operations & Production Integration `3.3.1`–`3.3.4`, pending final Part 3.3.4 developer acceptance) are implemented. Part 3.4+ (recommendations, pipelines, quarantine/recovery, and frontend feature workflows) remain **not implemented**.
+> **Scope notice:** Parts 1.2–1.3, Parts 2.1–2.4.3, Parts 3.1–3.4, and Parts 4.1–4.4 are implemented. Part 4.4 adds durable worker lifecycle outcomes and fail-closed startup reconciliation. Phase 5+ reliability features and frontend feature workflows remain **not implemented**; Part 4 verification warnings and migration release status are tracked in the [development roadmap](../DEVELOPMENT_ROADMAP.md).
 
 ## 1. Application Factory & Lifespan
 
@@ -41,6 +41,12 @@
 | `GET` | `/api/v1/materializations/{materialization_id}/transformations` | `200 OK` | Read-only keyset-paginated transformation execution history (`no-store`). See [DATA_TRANSFORMATIONS.md](DATA_TRANSFORMATIONS.md). |
 | `GET` | `/api/v1/transformations/{execution_id}` | `200 OK` | Read-only Level 2 integrity-verified transformation execution detail and accounting summary (`no-store`). See [DATA_TRANSFORMATIONS.md](DATA_TRANSFORMATIONS.md). |
 | `GET` | `/api/v1/transformations/{execution_id}/lineage` | `200 OK` | Read-only offset-paginated, 1 MiB byte-budgeted source-row transformation lineage (`no-store`). See [DATA_TRANSFORMATIONS.md](DATA_TRANSFORMATIONS.md). |
+| `POST` | `/api/v1/profiles/{profile_id}/recommendations` | `201 Created` / `200 OK` | Mutation-protected deterministic recommendation generation from verified `v2` profile (+ optional compatible assessment) with immutable persistence (`201`) or exact reuse (`200`), `no-store`. |
+| `GET` | `/api/v1/profiles/{profile_id}/recommendations`, `/api/v1/materializations/{materialization_id}/recommendations` | `200 OK` | Read-only keyset-paginated, `1 MiB` byte-budgeted recommendation-set history summaries (`no-store`). |
+| `GET` | `/api/v1/recommendation-sets/{recommendation_set_id}` | `200 OK` | Read-only integrity-verified persisted recommendation-set summary and parent ownership validation (`no-store`). |
+| `GET` | `/api/v1/recommendation-sets/{recommendation_set_id}/items` | `200 OK` | Read-only filtered, offset-paginated, `1 MiB` byte-budgeted recommendation items without raw cell values (`no-store`). |
+| `POST` | `/api/v1/recommendation-sets/{recommendation_set_id}/items/{recommendation_id}/preview` | `200 OK` | Supervised read-only transformation impact simulation for one verified executable recommendation item (`no-store`; never authorizes or executes). |
+| `POST` | `/api/v1/materializations/{materialization_id}/transformations/preview` | `200 OK` | Supervised read-only transformation impact simulation for any valid Part 3.3 single-step configuration (`no-store`; never authorizes or executes). |
 | `GET` | `/docs`, `/openapi.json` | `200 OK` | Interactive Swagger UI and machine-readable OpenAPI schema. |
 
 *(Note: `/docs` Swagger UI assets depend on external CDN JS/CSS unless bundled later; `/openapi.json` and all `/api/v1/*` endpoints work fully offline.)*

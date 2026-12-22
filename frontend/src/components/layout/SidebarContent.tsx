@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   GitBranch,
   LayoutGrid,
   Monitor,
@@ -28,8 +29,9 @@ interface NavItemConfig {
 
 const PRIMARY_NAV: readonly NavItemConfig[] = [
   { to: "/", label: "Overview", Icon: LayoutGrid, end: true },
-  { to: "/datasets", label: "Datasets", Icon: Table2, planned: true },
-  { to: "/pipelines", label: "Pipelines", Icon: GitBranch, planned: true },
+  { to: "/datasets", label: "Datasets", Icon: Table2 },
+  { to: "/quality", label: "Quality", Icon: BarChart3 },
+  { to: "/pipelines", label: "Pipelines", Icon: GitBranch },
   { to: "/executions", label: "Executions", Icon: PlayCircle, planned: true },
 ];
 

@@ -295,6 +295,10 @@ def _evaluate_plan_from_state(
         transformation_execution_ids=bundle.transformation_execution_ids,
         transformation_execution_count=len(bundle.transformation_execution_ids),
         transformation_auth_count=bundle.transformation_auth_count,
+        pipeline_auth_count=bundle.pipeline_auth_count,
+        pipeline_auth_ids=bundle.pipeline_auth_ids,
+        recommendation_set_ids=bundle.recommendation_set_ids,
+        recommendation_set_count=len(bundle.recommendation_set_ids),
     )
 
     if all_blockers:
@@ -858,6 +862,9 @@ def execute_dataset_deletion(
                     quality_assessment_ids=inv.quality_assessment_ids,
                     transformation_execution_ids=inv.transformation_execution_ids,
                     expected_transformation_auth_count=inv.transformation_auth_count,
+                    expected_pipeline_auth_count=inv.pipeline_auth_count,
+                    pipeline_auth_ids=inv.pipeline_auth_ids,
+                    recommendation_set_ids=inv.recommendation_set_ids,
                     now_utc=clock(),
                     before_commit_hook=(
                         (lambda stage_name: failure_hook(stage_name, None))

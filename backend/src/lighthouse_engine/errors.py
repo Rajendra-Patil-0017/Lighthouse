@@ -80,6 +80,17 @@ class ErrorCode(StrEnum):
     STALE_TRANSFORMATION_PLAN = "STALE_TRANSFORMATION_PLAN"
     TRANSFORMATION_INTEGRITY_FAILED = "TRANSFORMATION_INTEGRITY_FAILED"
 
+    # Part 4.2 pipeline execution engine
+    PIPELINE_BUSY = "PIPELINE_BUSY"
+    PIPELINE_CANCELLED = "PIPELINE_CANCELLED"
+    PIPELINE_INTEGRITY_FAILED = "PIPELINE_INTEGRITY_FAILED"
+    PIPELINE_QUALITY_CONTRACT_FAILED = "PIPELINE_QUALITY_CONTRACT_FAILED"
+
+    # Part 4.3 pipeline approval & authorization
+    INVALID_PIPELINE_AUTHORIZATION = "INVALID_PIPELINE_AUTHORIZATION"
+    PIPELINE_AUTHORIZATION_CONSUMED = "PIPELINE_AUTHORIZATION_CONSUMED"
+    PIPELINE_VERSION_NOT_APPROVED = "PIPELINE_VERSION_NOT_APPROVED"
+
 
 class LighthouseError(Exception):
     """Base application error separating public safe payloads from internal detail."""
@@ -421,3 +432,45 @@ class TransformationIntegrityFailedError(LighthouseError):
     """Raised when persisted transformation metadata, output Parquet, or lineage fails checks."""
 
     default_code = ErrorCode.TRANSFORMATION_INTEGRITY_FAILED
+
+
+class PipelineBusyError(LighthouseError):
+    """Raised when another active workspace operation blocks pipeline execution."""
+
+    default_code = ErrorCode.PIPELINE_BUSY
+
+
+class PipelineCancelledError(LighthouseError):
+    """Raised when a running pipeline execution is cancelled before completion."""
+
+    default_code = ErrorCode.PIPELINE_CANCELLED
+
+
+class PipelineIntegrityFailedError(LighthouseError):
+    """Raised when pipeline outputs, schemas, or step provenance fail integrity checks."""
+
+    default_code = ErrorCode.PIPELINE_INTEGRITY_FAILED
+
+
+class PipelineQualityContractFailedError(LighthouseError):
+    """Raised when Critical or Standard contract violations make output unpublishable."""
+
+    default_code = ErrorCode.PIPELINE_QUALITY_CONTRACT_FAILED
+
+
+class InvalidPipelineAuthorizationError(LighthouseError):
+    """Raised when a pipeline authorization token, signature, or confirmation is invalid."""
+
+    default_code = ErrorCode.INVALID_PIPELINE_AUTHORIZATION
+
+
+class PipelineAuthorizationConsumedError(LighthouseError):
+    """Raised when a single-use pipeline authorization nonce was already consumed."""
+
+    default_code = ErrorCode.PIPELINE_AUTHORIZATION_CONSUMED
+
+
+class PipelineVersionNotApprovedError(LighthouseError):
+    """Raised when execution or authorization targets an unapproved/rejected/retired version."""
+
+    default_code = ErrorCode.PIPELINE_VERSION_NOT_APPROVED

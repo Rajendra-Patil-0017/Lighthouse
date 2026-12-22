@@ -636,6 +636,8 @@ class DeletionImpactSummarySchema(BaseModel):
     quality_assessment_record_count: int = Field(default=0, ge=0)
     transformation_execution_count: int = Field(default=0, ge=0)
     transformation_auth_count: int = Field(default=0, ge=0)
+    pipeline_auth_count: int = Field(default=0, ge=0)
+    recommendation_set_count: int = Field(default=0, ge=0)
     total_artifact_count: int = Field(ge=0)
     artifact_counts_by_category: dict[str, int]
     present_artifact_count: int = Field(ge=0)
@@ -1221,3 +1223,404 @@ class TransformationLineageResponse(BaseModel):
     has_more: bool
     next_offset: int | None = None
     response_budget_limited: bool
+
+
+class RecommendationGenerateRequest(BaseModel):
+    """Explicit manual recommendation generation request bound to a verified profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str | None = None
+    config_version: str = "recommendation_config_v1"
+    include_advisories: bool = True
+    max_recommendations: int = Field(default=200, ge=1, le=1_000)
+
+
+class SupportingMetricEvidenceSchema(BaseModel):
+    """Aggregate metric evidence backing one deterministic recommendation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric_id: str
+    scope: str
+    column_name: str | None = None
+    population: str
+    count_value: int | None = None
+    numerator: int | None = None
+    denominator: int | None = None
+
+
+class RecommendationItemSchema(BaseModel):
+    """One explainable recommendation or non-executable safety advisory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recommendation_id: str
+    rule_code: str
+    classification: str
+    readiness: str
+    operation: str | None = None
+    scope: str
+    column_name: str | None = None
+    column_ordinal: int | None = None
+    supporting_metrics: list[SupportingMetricEvidenceSchema]
+    related_failed_rule_ids: list[str]
+    explanation: str
+    safety_limitations: str
+    configuration: dict[str, Any] | None = None
+
+
+class RecommendationSummaryCountsSchema(BaseModel):
+    """Deterministic aggregate recommendation counts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_recommendations: int = Field(ge=0)
+    executable_count: int = Field(ge=0)
+    advisory_count: int = Field(ge=0)
+    safety_warning_count: int = Field(ge=0)
+    prerequisite_required_count: int = Field(ge=0)
+    insufficient_evidence_count: int = Field(ge=0)
+    linked_failed_rule_count: int = Field(ge=0)
+    truncated_by_limit: bool
+
+
+class RecommendationSetSummaryResponse(BaseModel):
+    """Persisted recommendation set metadata and aggregate summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recommendation_set_id: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    canonical_artifact_id: str
+    canonical_artifact_sha256: str
+    canonical_schema_fingerprint: str
+    profile_id: str
+    profile_identity_fingerprint: str
+    profile_result_sha256: str
+    profiling_configuration_fingerprint: str
+    profiling_algorithm_version: str
+    profiling_result_schema_version: str
+    assessment_id: str | None = None
+    assessment_identity_fingerprint: str | None = None
+    assessment_result_sha256: str | None = None
+    config_version: str
+    configuration_fingerprint: str
+    registry_version: str
+    engine_version: str
+    result_schema_version: str
+    evidence_trust_boundary: str
+    set_identity_fingerprint: str
+    recommendation_result_sha256: str
+    recommendation_byte_size: int = Field(ge=0)
+    summary: RecommendationSummaryCountsSchema
+    created_at_utc: dt.datetime
+    reused: bool | None = None
+
+
+class RecommendationSetHistoryItemSchema(BaseModel):
+    """Bounded recommendation-set summary item returned by history listing endpoints."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recommendation_set_id: str
+    dataset_id: str
+    materialization_id: str
+    profile_id: str
+    assessment_id: str | None = None
+    canonical_schema_fingerprint: str
+    set_identity_fingerprint: str
+    configuration_fingerprint: str
+    config_version: str
+    registry_version: str
+    engine_version: str
+    result_schema_version: str
+    total_recommendations: int = Field(ge=0)
+    executable_count: int = Field(ge=0)
+    advisory_count: int = Field(ge=0)
+    linked_failed_rule_count: int = Field(ge=0)
+    recommendation_byte_size: int = Field(ge=0)
+    recommendation_result_sha256: str
+    created_at_utc: dt.datetime
+
+
+class RecommendationSetHistoryResponse(BaseModel):
+    """Bounded keyset-paginated recommendation-set history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[RecommendationSetHistoryItemSchema]
+    next_cursor: str | None = None
+    response_budget_limited: bool
+
+
+class RecommendationItemsResponse(BaseModel):
+    """Bounded paginated items from one verified persisted recommendation set."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recommendation_set_id: str
+    profile_id: str
+    materialization_id: str
+    items: list[RecommendationItemSchema]
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    returned_count: int = Field(ge=0)
+    total_count: int = Field(ge=0)
+    unfiltered_total_count: int = Field(ge=0)
+    has_more: bool
+    next_offset: int | None = None
+    response_budget_limited: bool
+
+
+class TransformationImpactSummarySchema(BaseModel):
+    """Exact aggregate simulation counts without raw cell exposure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["executable_verified", "blocked_conversion_failure"]
+    operation: str
+    will_succeed_execution: bool
+    preview_completed: Literal[True] = True
+    input_row_count: int = Field(ge=0)
+    expected_output_row_count: int | None = None
+    removed_row_count: int = Field(ge=0)
+    affected_row_count: int = Field(ge=0)
+    changed_row_count: int = Field(ge=0)
+    unchanged_row_count: int = Field(ge=0)
+    rejected_row_count: int = Field(ge=0)
+    convertible_row_count: int = Field(ge=0)
+    null_row_count: int | None = None
+    changed_cell_count: int | None = None
+    changed_column_count: int | None = None
+    failure_reason_counts: dict[str, int]
+
+
+class TransformationImpactPreviewResponse(BaseModel):
+    """Read-only transformation impact preview bounded to canonical input & config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    preview_version: str
+    recommendation_set_id: str | None = None
+    recommendation_id: str | None = None
+    recommendation_rule_code: str | None = None
+    dataset_id: str
+    materialization_id: str
+    input_artifact_id: str
+    input_artifact_sha256: str
+    configuration_fingerprint: str
+    execution_identity_fingerprint: str
+    summary: TransformationImpactSummarySchema
+    input_schema: dict[str, Any]
+    predicted_output_schema: dict[str, Any]
+    warnings: list[str]
+    limitations: list[str]
+    duration_ms: float
+    sampled_peak_rss_bytes: int | None = None
+    authorization_required: Literal[True] = True
+    authorization_issued: Literal[False] = False
+    transformation_executed: Literal[False] = False
+
+
+class PipelineCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pipeline_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    description: str = ""
+
+
+class PipelineCreateResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pipeline_id: str
+    name: str
+    description: str
+    schema_version: str
+    created_at_utc: dt.datetime
+    updated_at_utc: dt.datetime
+
+
+class PipelineVersionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: str = Field(min_length=1)
+    expected_input_schema: dict[str, Any]
+    steps: list[dict[str, Any]] = Field(min_length=1, max_length=32)
+    quality_contract: PipelineQualityContractRequest | None = None
+    notes: str = ""
+
+
+class PipelineQualityContractRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule_id: str
+    column_name: str
+    severity: Literal["CRITICAL", "STANDARD", "WARNING"]
+    predicate: Literal["not_null", "numeric_comparison", "allowed_values"]
+    operator: Literal["eq", "ne", "gt", "gte", "lt", "lte"] | None = None
+    threshold: str | int | None = None
+    values: list[str | int | bool] | None = None
+
+
+class PipelineQualityContractRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = "pipeline_quality_contract_v1"
+    rules: list[PipelineQualityContractRuleRequest] = Field(default_factory=list, max_length=128)
+    standard_tolerance_percent: str = "0"
+    duplicate_handling: dict[str, Any] | None = None
+
+
+class PipelineApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_status: Literal["approved", "rejected", "retired"]
+    explicit_confirmation: bool
+    expected_definition_fingerprint: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+    )
+    reason_code: str = Field(min_length=1, max_length=64)
+    decision_note: str = ""
+    decided_by: str = Field(min_length=1, max_length=64)
+
+
+class PipelineAuthorizationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    materialization_id: str = Field(min_length=1)
+    explicit_confirmation: bool
+
+
+class PipelineExecutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    materialization_id: str = Field(min_length=1)
+    confirmation_token: str = Field(min_length=1)
+    explicit_confirmation: bool
+
+
+class PipelineVersionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pipeline_id: str
+    version_id: str
+    version_number: int
+    approval_status: str
+    step_count: int
+    expected_input_schema_fingerprint: str
+    predicted_output_schema_fingerprint: str
+    definition_fingerprint: str
+    notes: str
+    approval_decision_id: str | None = None
+    approved_at_utc: dt.datetime | None = None
+    rejected_at_utc: dt.datetime | None = None
+    retired_at_utc: dt.datetime | None = None
+    created_at_utc: dt.datetime
+
+
+class PipelineDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pipeline_id: str
+    name: str
+    description: str
+    schema_version: str
+    created_at_utc: dt.datetime
+    updated_at_utc: dt.datetime
+    versions: list[PipelineVersionResponse]
+    total_versions: int
+
+
+class PipelineListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PipelineCreateResponse]
+    next_cursor: str | None = None
+
+
+class PipelineApprovalDecisionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: str
+    pipeline_id: str
+    version_id: str
+    version_number: int
+    definition_fingerprint: str
+    previous_status: str
+    new_status: str
+    explicit_confirmation: bool
+    reason_code: str
+    decision_note: str
+    decided_by: str
+    decided_at_utc: dt.datetime
+
+
+class PipelineAuthorizationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_token: str
+    token_version: int
+    purpose: str
+    pipeline_id: str
+    version_id: str
+    version_number: int
+    definition_fingerprint: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    input_artifact_id: str
+    input_artifact_sha256: str
+    input_schema_fingerprint: str
+    output_schema_fingerprint: str
+    explicit_confirmation: Literal[True]
+    issued_at_utc: dt.datetime
+    expires_at_utc: dt.datetime
+    ttl_seconds: int
+
+
+class PipelineExecutionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: str
+    pipeline_id: str
+    version_id: str
+    version_number: int
+    definition_fingerprint: str
+    dataset_id: str
+    source_snapshot_id: str
+    materialization_id: str
+    output_artifact_id: str
+    output_relative_path: str
+    output_sha256_hex: str
+    output_byte_size: int
+    output_representation_version: str
+    output_schema_fingerprint: str
+    integrity_verified: bool
+    completed_at_utc: dt.datetime
+    quality_contract_result: QualityContractResultResponse | None = None
+
+
+class QualityContractRuleOutcomeResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule_id: str
+    severity: Literal["CRITICAL", "STANDARD", "WARNING"]
+    violating_source_records: int = Field(ge=0)
+
+
+class QualityContractResultResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    total_source_records: int = Field(ge=0)
+    affected_source_records: int = Field(ge=0)
+    critical_source_records: int = Field(ge=0)
+    standard_source_records: int = Field(ge=0)
+    warning_source_records: int = Field(ge=0)
+    publishable: bool
+    rule_outcomes: list[QualityContractRuleOutcomeResponse]

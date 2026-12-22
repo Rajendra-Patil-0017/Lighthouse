@@ -34,8 +34,12 @@ from lighthouse_engine.infrastructure.database.models import (
     DeletionOperationArtifactORM,
     DeletionOperationORM,
     IngestionRecordORM,
+    PipelineAuthorizationConsumptionORM,
+    PipelineExecutionEvidenceORM,
+    PipelineRecoveryApprovalORM,
     ProfilingRecordORM,
     QualityAssessmentRecordORM,
+    RecommendationSetRecordORM,
     SourceSnapshotORM,
     TransformationAuthorizationConsumptionORM,
     TransformationExecutionORM,
@@ -439,6 +443,9 @@ def commit_dataset_metadata_deletion_tx(
     quality_assessment_ids: Sequence[str] = (),
     transformation_execution_ids: Sequence[str] = (),
     expected_transformation_auth_count: int | None = None,
+    expected_pipeline_auth_count: int | None = None,
+    pipeline_auth_ids: Sequence[str] | None = None,
+    recommendation_set_ids: Sequence[str] = (),
     now_utc: dt.datetime,
     before_commit_hook: Callable[[str], None] | None = None,
 ) -> DeletionOperationRecord:
@@ -532,6 +539,30 @@ def commit_dataset_metadata_deletion_tx(
             )
             or 0
         )
+        actual_rec_count = int(
+            session.scalar(
+                select(func.count(RecommendationSetRecordORM.id)).where(
+                    RecommendationSetRecordORM.dataset_id == ds_str
+                )
+            )
+            or 0
+        )
+        actual_pipeline_auth_ids = tuple(
+            sorted(
+                str(v)
+                for v in session.scalars(
+                    select(PipelineAuthorizationConsumptionORM.auth_nonce_sha256).where(
+                        PipelineAuthorizationConsumptionORM.dataset_id == ds_str
+                    )
+                ).all()
+            )
+        )
+        actual_pipeline_auth_count = len(actual_pipeline_auth_ids)
+        planned_pipeline_auth_ids = (
+            actual_pipeline_auth_ids
+            if pipeline_auth_ids is None
+            else tuple(sorted(str(v) for v in pipeline_auth_ids))
+        )
 
         if (
             actual_mat_count != len(materialization_ids)
@@ -545,10 +576,63 @@ def commit_dataset_metadata_deletion_tx(
                 expected_transformation_auth_count is not None
                 and actual_tx_auth_count != expected_transformation_auth_count
             )
+            or (
+                expected_pipeline_auth_count is not None
+                and actual_pipeline_auth_count != expected_pipeline_auth_count
+            )
+            or actual_rec_count != len(recommendation_set_ids)
         ):
             raise StateConflictError("Database dependency counts changed prior to deletion commit.")
+        if pipeline_auth_ids is not None and actual_pipeline_auth_ids != planned_pipeline_auth_ids:
+            raise StateConflictError(
+                "Pipeline authorization identities changed prior to deletion commit."
+            )
 
-        # 0. transformation authorizations & transformation executions (leaf dependents)
+        # 0a. recommendation sets (leaf dependents on quality assessments & profiling records)
+        del_rec = 0
+        for chunk in _chunked(recommendation_set_ids):
+            res = cast(
+                CursorResult[Any],
+                session.execute(
+                    delete(RecommendationSetRecordORM).where(
+                        RecommendationSetRecordORM.dataset_id == ds_str,
+                        RecommendationSetRecordORM.id.in_(chunk),
+                    )
+                ),
+            )
+            del_rec += int(res.rowcount or 0)
+        if del_rec != len(recommendation_set_ids):
+            raise StateConflictError("Recommendation set deletion affected unexpected row count.")
+
+        # 0a. pipeline execution evidence & recovery approvals (leaf dependents)
+        session.execute(
+            delete(PipelineExecutionEvidenceORM).where(
+                PipelineExecutionEvidenceORM.dataset_id == ds_str
+            )
+        )
+        session.execute(
+            delete(PipelineRecoveryApprovalORM).where(
+                PipelineRecoveryApprovalORM.dataset_id == ds_str
+            )
+        )
+
+        # 0b. transformation & pipeline authorizations + transformation executions (leaf dependents)
+        del_pipe_auth = 0
+        for chunk in _chunked(planned_pipeline_auth_ids):
+            res_pipe_auth = cast(
+                CursorResult[Any],
+                session.execute(
+                    delete(PipelineAuthorizationConsumptionORM).where(
+                        PipelineAuthorizationConsumptionORM.dataset_id == ds_str,
+                        PipelineAuthorizationConsumptionORM.auth_nonce_sha256.in_(chunk),
+                    )
+                ),
+            )
+            del_pipe_auth += int(res_pipe_auth.rowcount or 0)
+        if del_pipe_auth != len(planned_pipeline_auth_ids):
+            raise StateConflictError(
+                "Pipeline authorization deletion affected unexpected row count."
+            )
         res_tx_auth = cast(
             CursorResult[Any],
             session.execute(

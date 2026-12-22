@@ -88,7 +88,12 @@ def test_static_import_boundaries() -> None:
             assert top not in forbidden_everywhere, f"{rel} imports forbidden {mod}"
             if not (
                 rel.startswith("infrastructure/connectors/")
-                or rel in {"infrastructure/profiling.py", "infrastructure/transformations.py"}
+                or rel
+                in {
+                    "infrastructure/pipelines.py",
+                    "infrastructure/profiling.py",
+                    "infrastructure/transformations.py",
+                }
             ):
                 assert top not in connectors_only, (
                     f"Non-connector module {rel} must not import {mod}"

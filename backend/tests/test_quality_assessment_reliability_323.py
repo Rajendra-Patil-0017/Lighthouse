@@ -230,8 +230,8 @@ def test_alembic_migration_populated_constraints_and_safe_downgrade(tmp_path: Pa
     finally:
         dispose_engine(eng_old)
 
-    assert upgrade_database_to_head(db_path) == "b8c9d0e1f2a3"
-    assert get_expected_head_revision(db_path) == "b8c9d0e1f2a3"
+    assert upgrade_database_to_head(db_path) == "g4b5c6d7e8f9"
+    assert get_expected_head_revision(db_path) == "g4b5c6d7e8f9"
 
     eng_head = create_sqlite_engine(db_path)
     try:
@@ -338,7 +338,7 @@ def test_alembic_migration_populated_constraints_and_safe_downgrade(tmp_path: Pa
         dispose_engine(eng_clr)
 
     command.downgrade(alembic_cfg, "f1a2b3c4d5e6")
-    assert upgrade_database_to_head(db_path) == "b8c9d0e1f2a3"
+    assert upgrade_database_to_head(db_path) == "g4b5c6d7e8f9"
 
 
 def test_deletion_integration_stale_plan_and_unrelated_isolation(tmp_path: Path) -> None:

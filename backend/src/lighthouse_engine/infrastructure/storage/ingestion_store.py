@@ -32,11 +32,13 @@ from lighthouse_engine.domain.metadata import (
     ArtifactIntegrityStatus,
     IntegrityVerificationLevel,
 )
+from lighthouse_engine.domain.models import SHA256_HEX_RE
 from lighthouse_engine.errors import (
     DataIntegrityError,
     IdempotencyConflictError,
     IngestionBusyError,
     InsufficientStorageError,
+    InvalidInputError,
     PayloadTooLargeError,
     ResourceNotFoundError,
     StateConflictError,
@@ -48,18 +50,25 @@ from lighthouse_engine.infrastructure.database import (
     ConnectorMaterializationRecord,
     DatasetRecord,
     DbSessionFactory,
+    PipelineAuthorizationExecutionRecord,
+    PipelineOutputArtifactInput,
     SourceSnapshotRecord,
+    assess_pipeline_output_artifacts_tx,
+    finish_pipeline_authorization_execution_tx,
     get_materialization_detail_bundle_tx,
+    get_pipeline_authorization_execution_tx,
     list_committed_canonical_artifacts_tx,
     list_committed_materializations_with_artifacts_tx,
     list_committed_processed_output_artifacts_tx,
     list_committed_snapshot_artifacts_tx,
     list_committed_snapshots_with_artifacts_tx,
     list_incomplete_deletion_operations_tx,
+    list_incomplete_pipeline_authorization_executions_tx,
     list_running_transformation_executions_tx,
     lookup_committed_artifact_tx,
     lookup_committed_snapshot_bundle_tx,
     mark_transformation_failed_tx,
+    reconcile_pipeline_authorization_execution_tx,
 )
 from lighthouse_engine.infrastructure.paths import ensure_safe_relative_path, resolve_contained_path
 from lighthouse_engine.infrastructure.storage.artifacts import (
@@ -79,6 +88,8 @@ from lighthouse_engine.infrastructure.storage.integrity import (
 LOCK_FILENAME = ".ingest.lock"
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_RELPATH_PREFIX = "staging/"
+PIPELINE_RECOVERY_MARKER_PREFIX = ".pipeline-recovery-"
+PIPELINE_RECOVERY_MARKER_SUFFIX = ".json"
 
 _PROCESS_LOCKS_GUARD = threading.Lock()
 _PROCESS_WORKSPACE_LOCKS: dict[Path, threading.Lock] = {}
@@ -539,6 +550,24 @@ def publish_staged_file_exclusively(
     on_target_reserved: Any | None = None,
 ) -> Path:
     """Place staged artifact at final_rel without overwrite via link or O_EXCL copy."""
+    if staged_file_abs.is_symlink() or not staged_file_abs.is_file():
+        raise StorageWriteFailedError(
+            "Staged artifact is missing before exclusive publication.",
+            internal_detail="MISSING",
+        )
+    try:
+        staged_size = staged_file_abs.stat().st_size
+    except OSError as exc:
+        raise StorageWriteFailedError(
+            "Staged artifact could not be inspected before exclusive publication.",
+            internal_detail=type(exc).__name__,
+        ) from exc
+    if staged_size != byte_size:
+        raise StorageWriteFailedError(
+            "Staged artifact byte size disagrees before exclusive publication.",
+            internal_detail="SIZE_MISMATCH",
+        )
+
     final_target = resolve_owned_artifact_path(layout, final_rel)
     final_target.parent.mkdir(parents=True, exist_ok=True)
     final_target = resolve_owned_artifact_path(layout, final_rel)
@@ -1033,6 +1062,327 @@ class StagedTransformationWorkspace:
             shutil.rmtree(self.staging_dir_abs, ignore_errors=True)
 
 
+class StagedPipelineWorkspace:
+    """Exclusive staging and non-canonical publication workspace for Part 4.2 pipeline runs."""
+
+    def __init__(
+        self,
+        layout: WorkspaceLayout,
+        *,
+        execution_id: ExecutionId,
+        policy: IngestionPolicy,
+    ) -> None:
+        self.layout = layout
+        self.execution_id = execution_id
+        self.policy = policy
+        prefix = f"pipex_{execution_id.value}"
+        self.staging_dir_rel = ensure_safe_relative_path(f"staging/{prefix}")
+        self.input_parquet_rel = ensure_safe_relative_path(f"staging/{prefix}/input.parquet")
+        self.output_parquet_rel = ensure_safe_relative_path(f"staging/{prefix}/output.parquet")
+        self.manifest_rel = ensure_safe_relative_path(f"staging/{prefix}/{MANIFEST_FILENAME}")
+        self.staging_dir_abs: Path | None = None
+        self.input_parquet_abs: Path | None = None
+        self.output_parquet_abs: Path | None = None
+        self.published_entries: list[tuple[Path, str, int, Path]] = []
+        self.final_files_abs: list[Path] = []
+        self.completed: bool = False
+        self.rollback_attempted: bool = False
+        self.sqlite_committed: bool = False
+        self.preserve_artifact_on_ambiguous_commit: bool = False
+
+    def __enter__(self) -> StagedPipelineWorkspace:
+        self.layout.staging_dir.mkdir(parents=True, exist_ok=True)
+        stage_dir = resolve_owned_artifact_path(self.layout, self.staging_dir_rel)
+        try:
+            stage_dir.mkdir(exist_ok=False)
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not reserve pipeline staging directory.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        self.staging_dir_abs = stage_dir
+        self.input_parquet_abs = resolve_owned_artifact_path(self.layout, self.input_parquet_rel)
+        self.output_parquet_abs = resolve_owned_artifact_path(self.layout, self.output_parquet_rel)
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if not self.completed and not self.rollback_attempted:
+            self.rollback_uncommitted_files()
+
+    def prepare_verified_input(
+        self,
+        *,
+        derived_artifact_relpath: str,
+        expected_sha256: str,
+        expected_byte_size: int,
+    ) -> Path:
+        if self.staging_dir_abs is None or self.input_parquet_abs is None:
+            raise StorageWriteFailedError("Pipeline staging workspace is not open.")
+        check_disk_headroom(
+            self.staging_dir_abs,
+            required_additional_bytes=expected_byte_size * 2,
+            policy=self.policy,
+        )
+        copy_verified_file_to_destination(
+            self.layout.root,
+            derived_artifact_relpath,
+            destination_path=self.input_parquet_abs,
+            expected_sha256=expected_sha256,
+            expected_byte_size=expected_byte_size,
+            chunk_size=self.policy.stream_chunk_bytes,
+        )
+        return self.input_parquet_abs
+
+    def write_ownership_manifest(
+        self,
+        *,
+        dataset_id: DatasetId,
+        output_artifact_id: ArtifactId,
+        output_sha256_hex: str,
+        output_byte_size: int,
+        sidecar_entries: Sequence[tuple[ArtifactId, str, str, int]] = (),
+    ) -> tuple[Path, tuple[Path, ...]]:
+        if self.staging_dir_abs is None or self.output_parquet_abs is None:
+            raise StorageWriteFailedError("Pipeline staging workspace is not open.")
+
+        out_rel = build_owned_artifact_relative_path(
+            ArtifactCategory.PROCESSED_OUTPUT,
+            dataset_id=dataset_id,
+            artifact_id=output_artifact_id,
+            extension="parquet",
+            execution_id=self.execution_id,
+        )
+        entries: list[tuple[Path, str, int, Path]] = [
+            (self.output_parquet_abs, output_sha256_hex, output_byte_size, out_rel)
+        ]
+        manifest_items: list[dict[str, Any]] = [
+            {
+                "artifact_id": output_artifact_id.value,
+                "final_relpath": out_rel.as_posix(),
+                "sha256_hex": output_sha256_hex,
+                "byte_size": output_byte_size,
+            }
+        ]
+        sidecar_rels: list[Path] = []
+        for lin_art_id, staged_relname, lin_sha, lin_size in sidecar_entries:
+            staged_sidecar_rel = ensure_safe_relative_path(
+                f"{self.staging_dir_rel.as_posix()}/{staged_relname}"
+            )
+            staged_sidecar_abs = resolve_owned_artifact_path(self.layout, staged_sidecar_rel)
+            final_lin_rel = build_owned_artifact_relative_path(
+                ArtifactCategory.PROCESSED_OUTPUT,
+                dataset_id=dataset_id,
+                artifact_id=lin_art_id,
+                extension="parquet",
+                execution_id=self.execution_id,
+            )
+            entries.append((staged_sidecar_abs, lin_sha, lin_size, final_lin_rel))
+            sidecar_rels.append(final_lin_rel)
+            manifest_items.append(
+                {
+                    "artifact_id": lin_art_id.value,
+                    "final_relpath": final_lin_rel.as_posix(),
+                    "sha256_hex": lin_sha,
+                    "byte_size": lin_size,
+                }
+            )
+        self.published_entries = entries
+
+        manifest_abs = resolve_owned_artifact_path(self.layout, self.manifest_rel)
+        payload = json.dumps(
+            {
+                "operation_type": "pipeline_execution",
+                "execution_id": self.execution_id.value,
+                "dataset_id": dataset_id.value,
+                "artifacts": manifest_items,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        try:
+            fd = os.open(manifest_abs, flags, 0o600)
+            try:
+                _write_all_fd(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not write pipeline ownership manifest.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+        return out_rel, tuple(sidecar_rels)
+
+    def publish_outputs(self, *, fault_hook: Any | None = None) -> None:
+        if not self.published_entries:
+            raise StorageWriteFailedError("Pipeline ownership manifest missing before publish.")
+        for idx, (staged_abs, sha256_hex, byte_size, final_rel) in enumerate(
+            self.published_entries
+        ):
+            if idx == 1 and callable(fault_hook):
+                fault_hook("between_pipeline_output_and_lineage_publication")
+            final_target = publish_staged_file_exclusively(
+                layout=self.layout,
+                staged_file_abs=staged_abs,
+                final_rel=final_rel,
+                byte_size=byte_size,
+                sha256_hex=sha256_hex,
+                policy=self.policy,
+                on_target_reserved=lambda p: self.final_files_abs.append(p),
+            )
+            if final_target not in self.final_files_abs:
+                self.final_files_abs.append(final_target)
+
+    def cleanup_after_commit(self) -> None:
+        if self.staging_dir_abs is not None and self.staging_dir_abs.exists():
+            try:
+                shutil.rmtree(self.staging_dir_abs)
+            except OSError as exc:
+                raise StorageWriteFailedError(
+                    "Could not remove pipeline execution staging data.",
+                    internal_detail=type(exc).__name__,
+                ) from exc
+        self.completed = True
+
+    def write_pipeline_recovery_marker(
+        self,
+        *,
+        auth_nonce_sha256: str,
+        dataset_id: DatasetId,
+        artifacts: Sequence[PipelineOutputArtifactInput],
+    ) -> None:
+        if (
+            not isinstance(auth_nonce_sha256, str)
+            or len(auth_nonce_sha256) != 64
+            or any(ch not in "0123456789abcdef" for ch in auth_nonce_sha256)
+        ):
+            raise StorageWriteFailedError(
+                "Pipeline recovery marker authorization identity is invalid.",
+            )
+        if not artifacts:
+            raise StorageWriteFailedError("Pipeline recovery marker requires artifacts.")
+
+        marker_items: list[dict[str, object]] = []
+        seen_ids: set[str] = set()
+        seen_paths: set[str] = set()
+        for artifact in artifacts:
+            artifact_id = str(artifact.artifact_id)
+            expected_path = build_owned_artifact_relative_path(
+                ArtifactCategory.PROCESSED_OUTPUT,
+                dataset_id=dataset_id,
+                artifact_id=artifact.artifact_id,
+                extension="parquet",
+                execution_id=self.execution_id,
+            ).as_posix()
+            if (
+                artifact.relative_path != expected_path
+                or not SHA256_HEX_RE.fullmatch(artifact.sha256_hex)
+                or isinstance(artifact.byte_size, bool)
+                or not isinstance(artifact.byte_size, int)
+                or artifact.byte_size < 0
+                or artifact_id in seen_ids
+                or artifact.relative_path in seen_paths
+            ):
+                raise StorageWriteFailedError(
+                    "Pipeline recovery marker artifact metadata is invalid.",
+                )
+            seen_ids.add(artifact_id)
+            seen_paths.add(artifact.relative_path)
+            marker_items.append(
+                {
+                    "artifact_id": artifact_id,
+                    "final_relpath": artifact.relative_path,
+                    "sha256_hex": artifact.sha256_hex,
+                    "byte_size": artifact.byte_size,
+                }
+            )
+
+        marker_name = (
+            f"{PIPELINE_RECOVERY_MARKER_PREFIX}"
+            f"{self.execution_id.value}{PIPELINE_RECOVERY_MARKER_SUFFIX}"
+        )
+        marker_path = self.layout.staging_dir / marker_name
+        temp_path = marker_path.with_name(marker_path.name + ".tmp")
+        payload = json.dumps(
+            {
+                "record_type": "pipeline_cleanup_complete_v1",
+                "execution_id": self.execution_id.value,
+                "dataset_id": dataset_id.value,
+                "auth_nonce_sha256": auth_nonce_sha256,
+                "artifacts": marker_items,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        try:
+            if temp_path.exists():
+                temp_path.unlink()
+            fd = os.open(temp_path, flags, 0o600)
+            try:
+                _write_all_fd(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(temp_path, marker_path)
+            _fsync_directory_best_effort(self.layout.staging_dir)
+        except OSError as exc:
+            raise StorageWriteFailedError(
+                "Could not write pipeline cleanup recovery marker.",
+                internal_detail=type(exc).__name__,
+            ) from exc
+
+    def remove_pipeline_recovery_marker(self) -> None:
+        marker_name = (
+            f"{PIPELINE_RECOVERY_MARKER_PREFIX}"
+            f"{self.execution_id.value}{PIPELINE_RECOVERY_MARKER_SUFFIX}"
+        )
+        marker_path = self.layout.staging_dir / marker_name
+        if marker_path.is_symlink():
+            return
+        if marker_path.exists():
+            try:
+                marker_path.unlink()
+                _fsync_directory_best_effort(self.layout.staging_dir)
+            except OSError:
+                return
+
+    def rollback_uncommitted_files(self) -> None:
+        if self.completed or self.sqlite_committed or self.preserve_artifact_on_ambiguous_commit:
+            return
+        self.rollback_attempted = True
+        cleanup_errors: list[OSError] = []
+        output_cleanup_failed = False
+        for path in self.final_files_abs:
+            if path.exists():
+                try:
+                    path.unlink()
+                    if not any(path.parent.iterdir()):
+                        path.parent.rmdir()
+                except OSError as exc:
+                    cleanup_errors.append(exc)
+                    output_cleanup_failed = True
+        if (
+            not output_cleanup_failed
+            and self.staging_dir_abs is not None
+            and self.staging_dir_abs.exists()
+        ):
+            try:
+                shutil.rmtree(self.staging_dir_abs)
+            except OSError as exc:
+                cleanup_errors.append(exc)
+        if cleanup_errors:
+            raise StorageWriteFailedError(
+                "Could not fully roll back pipeline execution files.",
+                internal_detail=",".join(type(exc).__name__ for exc in cleanup_errors),
+            ) from cleanup_errors[0]
+
+
 @dataclass(frozen=True, slots=True)
 class ReconciliationReport:
     """Summary of idempotent interrupted-ingestion reconciliation."""
@@ -1044,6 +1394,8 @@ class ReconciliationReport:
     integrity_failures: tuple[str, ...]
     reconciled_deletion_rollbacks: int = 0
     reconciled_deletion_purges: int = 0
+    reconciled_pipeline_execution_failures: int = 0
+    indeterminate_pipeline_executions: int = 0
 
     @property
     def storage_healthy(self) -> bool:
@@ -1064,6 +1416,19 @@ def _is_worker_lock_active(worker_lock_path: Path) -> bool:
         return True
 
 
+def _is_process_active(process_id: int | None) -> bool:
+    """Conservatively check a persisted worker PID when its staging lock is not yet visible."""
+    if process_id is None or process_id <= 0:
+        return False
+    try:
+        os.kill(process_id, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _parse_manifest_safely(manifest_path: Path) -> dict[str, Any] | None:
     try:
         raw = manifest_path.read_text(encoding="utf-8")
@@ -1073,6 +1438,207 @@ def _parse_manifest_safely(manifest_path: Path) -> dict[str, Any] | None:
         return data
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
+
+
+def _pipeline_recovery_marker_path(layout: WorkspaceLayout, execution_id: ExecutionId) -> Path:
+    return (
+        layout.staging_dir
+        / f"{PIPELINE_RECOVERY_MARKER_PREFIX}{execution_id.value}{PIPELINE_RECOVERY_MARKER_SUFFIX}"
+    )
+
+
+def remove_pipeline_recovery_marker(layout: WorkspaceLayout, execution_id: ExecutionId) -> None:
+    marker_path = _pipeline_recovery_marker_path(layout, execution_id)
+    if marker_path.is_symlink():
+        return
+    if marker_path.exists():
+        try:
+            marker_path.unlink()
+            _fsync_directory_best_effort(layout.staging_dir)
+        except OSError:
+            return
+
+
+def _parse_pipeline_recovery_marker(
+    layout: WorkspaceLayout,
+    execution_id: ExecutionId,
+) -> tuple[str, DatasetId, tuple[PipelineOutputArtifactInput, ...]] | None:
+    marker_path = _pipeline_recovery_marker_path(layout, execution_id)
+    if not marker_path.is_file() or marker_path.is_symlink() or marker_path.is_junction():
+        return None
+    try:
+        raw = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(raw, dict) or set(raw) != {
+        "record_type",
+        "execution_id",
+        "dataset_id",
+        "auth_nonce_sha256",
+        "artifacts",
+    }:
+        return None
+    if raw.get("record_type") != "pipeline_cleanup_complete_v1":
+        return None
+    if raw.get("execution_id") != execution_id.value:
+        return None
+    auth_nonce = raw.get("auth_nonce_sha256")
+    if (
+        not isinstance(auth_nonce, str)
+        or len(auth_nonce) != 64
+        or any(ch not in "0123456789abcdef" for ch in auth_nonce)
+    ):
+        return None
+    try:
+        dataset_id = DatasetId(str(raw["dataset_id"]))
+    except (KeyError, InvalidInputError):
+        return None
+    raw_artifacts = raw.get("artifacts")
+    if not isinstance(raw_artifacts, list) or not raw_artifacts:
+        return None
+    artifacts: list[PipelineOutputArtifactInput] = []
+    seen_ids: set[str] = set()
+    seen_paths: set[str] = set()
+    for item in raw_artifacts:
+        if not isinstance(item, dict) or set(item) != {
+            "artifact_id",
+            "final_relpath",
+            "sha256_hex",
+            "byte_size",
+        }:
+            return None
+        try:
+            artifact_id = ArtifactId(str(item["artifact_id"]))
+            relative_path = str(item["final_relpath"])
+            sha256_hex = str(item["sha256_hex"])
+            byte_size = item["byte_size"]
+            expected_path = build_owned_artifact_relative_path(
+                ArtifactCategory.PROCESSED_OUTPUT,
+                dataset_id=dataset_id,
+                artifact_id=artifact_id,
+                extension="parquet",
+                execution_id=execution_id,
+            ).as_posix()
+        except (InvalidInputError, UnsafePathError):
+            return None
+        if (
+            relative_path != expected_path
+            or not SHA256_HEX_RE.fullmatch(sha256_hex)
+            or isinstance(byte_size, bool)
+            or not isinstance(byte_size, int)
+            or byte_size < 0
+            or artifact_id.value in seen_ids
+            or relative_path in seen_paths
+        ):
+            return None
+        seen_ids.add(artifact_id.value)
+        seen_paths.add(relative_path)
+        artifacts.append(
+            PipelineOutputArtifactInput(
+                artifact_id=artifact_id,
+                relative_path=relative_path,
+                sha256_hex=sha256_hex,
+                byte_size=byte_size,
+            )
+        )
+    return auth_nonce, dataset_id, tuple(artifacts)
+
+
+def _pipeline_recovery_files_valid(
+    layout: WorkspaceLayout,
+    artifacts: Sequence[PipelineOutputArtifactInput],
+) -> bool:
+    for artifact in artifacts:
+        target = resolve_owned_artifact_path(layout, artifact.relative_path)
+        try:
+            target_stat = target.lstat()
+        except OSError:
+            return False
+        if (
+            stat.S_ISLNK(target_stat.st_mode)
+            or target.is_junction()
+            or not stat.S_ISREG(target_stat.st_mode)
+            or target_stat.st_nlink != 1
+        ):
+            return False
+        verification = verify_file_integrity(
+            layout.root,
+            artifact.relative_path,
+            expected_sha256=artifact.sha256_hex,
+            expected_byte_size=artifact.byte_size,
+        )
+        if verification.status != IntegrityStatus.VALID:
+            return False
+    return True
+
+
+def _pipeline_manifest_matches_execution(
+    manifest: dict[str, Any] | None,
+    *,
+    execution_id: ExecutionId,
+    dataset_id: DatasetId,
+) -> bool:
+    if (
+        manifest is None
+        or manifest.get("operation_type") != "pipeline_execution"
+        or manifest.get("execution_id") != execution_id.value
+        or manifest.get("dataset_id") != dataset_id.value
+    ):
+        return False
+    artifacts = manifest.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        return False
+    seen_artifact_ids: set[str] = set()
+    seen_paths: set[str] = set()
+    for item in artifacts:
+        if not isinstance(item, dict):
+            return False
+        artifact_id_raw = item.get("artifact_id")
+        final_relpath = item.get("final_relpath")
+        sha256_hex = item.get("sha256_hex")
+        byte_size = item.get("byte_size")
+        if (
+            not isinstance(artifact_id_raw, str)
+            or not isinstance(final_relpath, str)
+            or not isinstance(sha256_hex, str)
+            or len(sha256_hex) != 64
+            or any(ch not in "0123456789abcdef" for ch in sha256_hex)
+            or isinstance(byte_size, bool)
+            or not isinstance(byte_size, int)
+            or byte_size < 0
+        ):
+            return False
+        try:
+            artifact_id = ArtifactId(artifact_id_raw)
+            safe_path = ensure_safe_relative_path(final_relpath)
+            expected_path = build_owned_artifact_relative_path(
+                ArtifactCategory.PROCESSED_OUTPUT,
+                dataset_id=dataset_id,
+                artifact_id=artifact_id,
+                extension="parquet",
+                execution_id=execution_id,
+            ).as_posix()
+        except (InvalidInputError, UnsafePathError):
+            return False
+        if (
+            PurePosixPath(final_relpath).as_posix() != final_relpath
+            or safe_path.as_posix() != expected_path
+            or artifact_id.value in seen_artifact_ids
+            or final_relpath in seen_paths
+        ):
+            return False
+        seen_artifact_ids.add(artifact_id.value)
+        seen_paths.add(final_relpath)
+    return True
+
+
+def _directory_has_entries(path: Path) -> bool:
+    if not path.is_dir() or path.is_symlink() or path.is_junction():
+        return False
+    try:
+        return next(path.iterdir(), None) is not None
+    except OSError:
+        return True
 
 
 def reconcile_workspace_ingestion(
@@ -1091,10 +1657,14 @@ def reconcile_workspace_ingestion(
     has_running_transformations = session_factory is not None and bool(
         list_running_transformation_executions_tx(session_factory)
     )
+    has_incomplete_pipeline_executions = session_factory is not None and bool(
+        list_incomplete_pipeline_authorization_executions_tx(session_factory)
+    )
     if (
         not layout.staging_dir.is_dir()
         and not has_incomplete_deletions
         and not has_running_transformations
+        and not has_incomplete_pipeline_executions
     ):
         return ReconciliationReport(
             skipped_busy=False,
@@ -1126,9 +1696,205 @@ def reconcile_workspace_ingestion(
     cleaned_remnants = 0
     reconciled_del_rollbacks = 0
     reconciled_del_purges = 0
+    reconciled_pipeline_failures = 0
+    indeterminate_pipeline_executions = 0
     integrity_failures: list[str] = []
+    pending_pipeline_recovery: dict[str, tuple[Any, Path, Path]] = {}
+    reconciled_pipeline_successes: set[str] = set()
+    protected_pipeline_workers: set[str] = set()
+    protected_pipeline_stages: set[str] = set()
 
     try:
+        if session_factory is not None:
+            for marker_path in sorted(
+                layout.staging_dir.glob(
+                    f"{PIPELINE_RECOVERY_MARKER_PREFIX}*{PIPELINE_RECOVERY_MARKER_SUFFIX}"
+                ),
+                key=lambda p: p.name,
+            ):
+                raw_execution_id = marker_path.name[
+                    len(PIPELINE_RECOVERY_MARKER_PREFIX) : -len(PIPELINE_RECOVERY_MARKER_SUFFIX)
+                ]
+                try:
+                    marker_execution_id = ExecutionId(raw_execution_id)
+                except InvalidInputError:
+                    continue
+                parsed = _parse_pipeline_recovery_marker(layout, marker_execution_id)
+                if parsed is None:
+                    continue
+                marker_auth_nonce, marker_dataset_id, marker_artifacts = parsed
+                authorization = get_pipeline_authorization_execution_tx(
+                    session_factory,
+                    execution_id=marker_execution_id,
+                )
+                if (
+                    authorization is None
+                    or authorization.auth_nonce_sha256 != marker_auth_nonce
+                    or authorization.dataset_id != marker_dataset_id
+                    or authorization.execution_status != "succeeded"
+                ):
+                    continue
+                assessment = assess_pipeline_output_artifacts_tx(
+                    session_factory,
+                    dataset_id=marker_dataset_id,
+                    execution_id=marker_execution_id,
+                    artifacts=marker_artifacts,
+                )
+                if assessment.outcome == "committed" and _pipeline_recovery_files_valid(
+                    layout, marker_artifacts
+                ):
+                    remove_pipeline_recovery_marker(layout, marker_execution_id)
+        if session_factory is not None:
+            for execution in list_incomplete_pipeline_authorization_executions_tx(session_factory):
+                if (
+                    execution.execution_status == "indeterminate"
+                    and execution.execution_recovery_code == "WORKER_ACTIVE_AFTER_PARENT_EXIT"
+                ):
+                    if _is_process_active(execution.worker_pid):
+                        if execution.execution_id is not None:
+                            protected_pipeline_workers.add(f"pipex_{execution.execution_id.value}")
+                    continue
+                if execution.execution_id is None:
+                    updated = reconcile_pipeline_authorization_execution_tx(
+                        session_factory,
+                        auth_nonce_sha256=execution.auth_nonce_sha256,
+                        finished_at_utc=dt.datetime.now(dt.UTC),
+                        failure_code="LEGACY_EXECUTION_INTERRUPTED",
+                        recovery_code=None,
+                        terminal_status="failed",
+                    )
+                    reconciled_pipeline_failures += int(updated)
+                    continue
+
+                stage_name = f"pipex_{execution.execution_id.value}"
+                stage_path = resolve_owned_artifact_path(layout, f"staging/{stage_name}")
+                stage_exists = stage_path.exists() or stage_path.is_symlink()
+                if stage_path.is_symlink() or stage_path.is_junction():
+                    recovery_status = "indeterminate"
+                    failure_code = "UNSAFE_STAGING_ENTRY"
+                    recovery_code = "UNSAFE_PIPELINE_STAGING_PATH"
+                elif not stage_exists:
+                    marker = _parse_pipeline_recovery_marker(layout, execution.execution_id)
+                    if marker is not None:
+                        marker_auth_nonce, marker_dataset_id, marker_artifacts = marker
+                        if (
+                            marker_auth_nonce != execution.auth_nonce_sha256
+                            or marker_dataset_id != execution.dataset_id
+                            or _is_process_active(execution.worker_pid)
+                        ):
+                            recovery_status = "indeterminate"
+                            failure_code = "PIPELINE_RECOVERY_EVIDENCE_AMBIGUOUS"
+                            recovery_code = "PIPELINE_RECOVERY_EVIDENCE_AMBIGUOUS"
+                        else:
+                            assessment = assess_pipeline_output_artifacts_tx(
+                                session_factory,
+                                dataset_id=execution.dataset_id,
+                                execution_id=execution.execution_id,
+                                artifacts=marker_artifacts,
+                            )
+                            if (
+                                assessment.outcome != "committed"
+                                or not _pipeline_recovery_files_valid(layout, marker_artifacts)
+                            ):
+                                recovery_status = "indeterminate"
+                                failure_code = "PIPELINE_RECOVERY_EVIDENCE_AMBIGUOUS"
+                                recovery_code = "PIPELINE_RECOVERY_EVIDENCE_AMBIGUOUS"
+                            elif execution.execution_status == "running":
+                                finish_pipeline_authorization_execution_tx(
+                                    session_factory,
+                                    auth_nonce_sha256=execution.auth_nonce_sha256,
+                                    finished_at_utc=dt.datetime.now(dt.UTC),
+                                    failure_code=None,
+                                )
+                                remove_pipeline_recovery_marker(layout, execution.execution_id)
+                                continue
+                            else:
+                                recovery_status = "indeterminate"
+                                failure_code = "PIPELINE_RECOVERY_EVIDENCE_INVALID_STATE"
+                                recovery_code = "PIPELINE_RECOVERY_EVIDENCE_INVALID_STATE"
+                    else:
+                        output_path = resolve_owned_artifact_path(
+                            layout,
+                            f"outputs/{execution.dataset_id.value}/{execution.execution_id.value}",
+                        )
+                        if (
+                            output_path.is_symlink()
+                            or output_path.is_junction()
+                            or (output_path.exists() and not output_path.is_dir())
+                        ):
+                            recovery_status = "indeterminate"
+                            failure_code = "UNSAFE_OUTPUT_ENTRY"
+                            recovery_code = "UNSAFE_PIPELINE_OUTPUT_PATH"
+                        elif _directory_has_entries(output_path):
+                            recovery_status = "indeterminate"
+                            failure_code = "OUTPUT_WITHOUT_STAGING"
+                            recovery_code = "PUBLISHED_OUTPUT_WITHOUT_FINALIZATION"
+                        else:
+                            recovery_status = "failed"
+                            failure_code = (
+                                "WORKER_TERMINATED_UNEXPECTEDLY"
+                                if execution.execution_status == "running"
+                                else "EXECUTION_INTERRUPTED_BEFORE_OUTPUT"
+                            )
+                            recovery_code = None
+                elif _is_worker_lock_active(stage_path / ".worker.lock") or _is_process_active(
+                    execution.worker_pid
+                ):
+                    protected_pipeline_workers.add(stage_name)
+                    recovery_status = "indeterminate"
+                    failure_code = "ORPHANED_WORKER_ACTIVE"
+                    recovery_code = "WORKER_ACTIVE_AFTER_PARENT_EXIT"
+                else:
+                    manifest_path = stage_path / MANIFEST_FILENAME
+                    manifest = (
+                        _parse_manifest_safely(manifest_path)
+                        if manifest_path.is_file()
+                        and not manifest_path.is_symlink()
+                        and not manifest_path.is_junction()
+                        else None
+                    )
+                    if (
+                        manifest_path.is_symlink()
+                        or manifest_path.is_junction()
+                        or not manifest_path.is_file()
+                        or not _pipeline_manifest_matches_execution(
+                            manifest,
+                            execution_id=execution.execution_id,
+                            dataset_id=execution.dataset_id,
+                        )
+                    ):
+                        protected_pipeline_stages.add(stage_name)
+                        recovery_status = "indeterminate"
+                        failure_code = "INVALID_STAGING_MANIFEST"
+                        recovery_code = "PIPELINE_MANIFEST_IDENTITY_MISMATCH"
+                    else:
+                        output_path = resolve_owned_artifact_path(
+                            layout,
+                            f"outputs/{execution.dataset_id.value}/{execution.execution_id.value}",
+                        )
+                        pending_pipeline_recovery[stage_name] = (
+                            execution,
+                            stage_path,
+                            output_path,
+                        )
+                        continue
+
+                updated = reconcile_pipeline_authorization_execution_tx(
+                    session_factory,
+                    auth_nonce_sha256=execution.auth_nonce_sha256,
+                    finished_at_utc=dt.datetime.now(dt.UTC),
+                    failure_code=failure_code,
+                    recovery_code=recovery_code,
+                    terminal_status=recovery_status,
+                )
+                if recovery_status == "failed":
+                    reconciled_pipeline_failures += int(updated)
+                elif updated:
+                    indeterminate_pipeline_executions += 1
+                    integrity_failures.append(
+                        f"pipeline_execution_indeterminate:{execution.execution_id.value}"
+                    )
+
         del_summary = reconcile_deletion_operations(layout, session_factory)
         reconciled_del_rollbacks = del_summary.rolled_back_operations
         reconciled_del_purges = del_summary.purged_operations
@@ -1144,19 +1910,307 @@ def reconcile_workspace_ingestion(
                     or entry.name.startswith("mat_")
                     or entry.name.startswith("prv_")
                     or entry.name.startswith("tx_")
+                    or entry.name.startswith("pipex_")
                 ):
                     continue
                 if entry.is_symlink() or entry.is_junction():
                     continue
 
-                if _is_worker_lock_active(entry / ".worker.lock"):
+                if entry.name in protected_pipeline_stages:
+                    continue
+
+                if entry.name in protected_pipeline_workers or _is_worker_lock_active(
+                    entry / ".worker.lock"
+                ):
                     integrity_failures.append(f"active_worker:{entry.name}")
                     continue
 
                 manifest_path = entry / MANIFEST_FILENAME
                 manifest = (
-                    _parse_manifest_safely(manifest_path) if manifest_path.is_file() else None
+                    _parse_manifest_safely(manifest_path)
+                    if manifest_path.is_file()
+                    and not manifest_path.is_symlink()
+                    and not manifest_path.is_junction()
+                    else None
                 )
+                pipeline_stage = entry.name.startswith("pipex_")
+                if pipeline_stage:
+                    stage_execution_id: ExecutionId | None = None
+                    if session_factory is not None:
+                        try:
+                            stage_execution_id = ExecutionId(entry.name.removeprefix("pipex_"))
+                        except InvalidInputError:
+                            pass
+
+                    authorization = (
+                        get_pipeline_authorization_execution_tx(
+                            session_factory,
+                            execution_id=stage_execution_id,
+                        )
+                        if session_factory is not None and stage_execution_id is not None
+                        else None
+                    )
+
+                    def preserve_pipeline_stage(
+                        *,
+                        failure_code: str,
+                        recovery_code: str,
+                        failure_detail: str,
+                        authorization_record: PipelineAuthorizationExecutionRecord | None = (
+                            authorization
+                        ),
+                    ) -> None:
+                        nonlocal indeterminate_pipeline_executions
+                        integrity_failures.append(failure_detail)
+                        if (
+                            session_factory is None
+                            or authorization_record is None
+                            or authorization_record.execution_status not in {"started", "running"}
+                        ):
+                            return
+                        updated = reconcile_pipeline_authorization_execution_tx(
+                            session_factory,
+                            auth_nonce_sha256=authorization_record.auth_nonce_sha256,
+                            finished_at_utc=dt.datetime.now(dt.UTC),
+                            failure_code=failure_code,
+                            recovery_code=recovery_code,
+                            terminal_status="indeterminate",
+                        )
+                        if updated:
+                            indeterminate_pipeline_executions += 1
+
+                    manifest_dataset_id: DatasetId | None = None
+                    if isinstance(manifest, dict):
+                        try:
+                            manifest_dataset_id = DatasetId(str(manifest["dataset_id"]))
+                        except (KeyError, InvalidInputError):
+                            pass
+                    expected_dataset_id = (
+                        authorization.dataset_id
+                        if authorization is not None
+                        else manifest_dataset_id
+                    )
+                    manifest_is_bound = (
+                        stage_execution_id is not None
+                        and entry.name == f"pipex_{stage_execution_id.value}"
+                        and (
+                            authorization is None
+                            or authorization.execution_id == stage_execution_id
+                        )
+                        and expected_dataset_id is not None
+                        and (
+                            authorization is None or manifest_dataset_id == authorization.dataset_id
+                        )
+                        and not manifest_path.is_symlink()
+                        and not manifest_path.is_junction()
+                        and manifest_path.is_file()
+                    )
+                    if (
+                        manifest_is_bound
+                        and stage_execution_id is not None
+                        and expected_dataset_id is not None
+                    ):
+                        manifest_is_bound = _pipeline_manifest_matches_execution(
+                            manifest,
+                            execution_id=stage_execution_id,
+                            dataset_id=expected_dataset_id,
+                        )
+                    if not manifest_is_bound:
+                        preserve_pipeline_stage(
+                            failure_code="INVALID_STAGING_MANIFEST",
+                            recovery_code="PIPELINE_MANIFEST_IDENTITY_MISMATCH",
+                            failure_detail=f"invalid_pipeline_manifest:{entry.name}",
+                        )
+                        continue
+
+                    if session_factory is None or expected_dataset_id is None:
+                        integrity_failures.append(f"unbound_pipeline_manifest:{entry.name}")
+                        continue
+
+                    assert stage_execution_id is not None
+                    assert isinstance(manifest, dict)
+                    artifacts_raw = manifest["artifacts"]
+                    artifacts = [
+                        PipelineOutputArtifactInput(
+                            artifact_id=ArtifactId(item["artifact_id"]),
+                            relative_path=item["final_relpath"],
+                            sha256_hex=item["sha256_hex"],
+                            byte_size=item["byte_size"],
+                        )
+                        for item in artifacts_raw
+                    ]
+                    assessment = assess_pipeline_output_artifacts_tx(
+                        session_factory,
+                        dataset_id=expected_dataset_id,
+                        execution_id=stage_execution_id,
+                        artifacts=artifacts,
+                    )
+                    if (
+                        assessment.outcome == "ambiguous"
+                        or authorization is None
+                        and assessment.outcome != "committed"
+                        or authorization is not None
+                        and authorization.execution_status == "succeeded"
+                        and assessment.outcome != "committed"
+                    ):
+                        preserve_pipeline_stage(
+                            failure_code="PIPELINE_ARTIFACT_METADATA_CONFLICT",
+                            recovery_code="PIPELINE_ARTIFACT_METADATA_AMBIGUOUS",
+                            failure_detail=f"pipeline_artifact_metadata_ambiguous:{entry.name}",
+                        )
+                        continue
+
+                    targets_to_remove: list[Path] = []
+                    output_integrity_ok = True
+                    for artifact in artifacts:
+                        target = resolve_owned_artifact_path(layout, artifact.relative_path)
+                        try:
+                            target_stat = target.lstat()
+                        except FileNotFoundError:
+                            if assessment.outcome == "committed":
+                                output_integrity_ok = False
+                                integrity_failures.append(
+                                    f"pipeline_committed_output_missing:{artifact.artifact_id.value}"
+                                )
+                                break
+                            continue
+                        except OSError as exc:
+                            output_integrity_ok = False
+                            integrity_failures.append(
+                                f"pipeline_output_inspection_failed:"
+                                f"{artifact.artifact_id.value}:{type(exc).__name__}"
+                            )
+                            break
+
+                        if (
+                            stat.S_ISLNK(target_stat.st_mode)
+                            or target.is_junction()
+                            or not stat.S_ISREG(target_stat.st_mode)
+                            or target_stat.st_nlink not in {1, 2}
+                        ):
+                            output_integrity_ok = False
+                            integrity_failures.append(
+                                f"pipeline_output_ownership_unsafe:{artifact.artifact_id.value}"
+                            )
+                            break
+
+                        if target_stat.st_nlink == 2:
+                            try:
+                                staged_links = [
+                                    candidate
+                                    for candidate in entry.iterdir()
+                                    if not candidate.is_symlink()
+                                    and not candidate.is_junction()
+                                    and candidate.is_file()
+                                    and os.path.samefile(candidate, target)
+                                ]
+                            except OSError as exc:
+                                output_integrity_ok = False
+                                integrity_failures.append(
+                                    "pipeline_staged_link_inspection_failed:"
+                                    f"{artifact.artifact_id.value}:{type(exc).__name__}"
+                                )
+                                break
+                            if len(staged_links) != 1:
+                                output_integrity_ok = False
+                                integrity_failures.append(
+                                    f"pipeline_output_ownership_unsafe:{artifact.artifact_id.value}"
+                                )
+                                break
+                            staged_relpath = staged_links[0].relative_to(layout.root).as_posix()
+                            staged_verification = verify_file_integrity(
+                                layout.root,
+                                staged_relpath,
+                                expected_sha256=artifact.sha256_hex,
+                                expected_byte_size=artifact.byte_size,
+                            )
+                            if staged_verification.status != IntegrityStatus.VALID:
+                                output_integrity_ok = False
+                                integrity_failures.append(
+                                    f"pipeline_staged_output_integrity_failed:"
+                                    f"{artifact.artifact_id.value}"
+                                )
+                                break
+
+                        verification = verify_file_integrity(
+                            layout.root,
+                            artifact.relative_path,
+                            expected_sha256=artifact.sha256_hex,
+                            expected_byte_size=artifact.byte_size,
+                        )
+                        if verification.status != IntegrityStatus.VALID:
+                            output_integrity_ok = False
+                            integrity_failures.append(
+                                f"pipeline_output_integrity_failed:{artifact.artifact_id.value}"
+                            )
+                            break
+                        if assessment.outcome == "uncommitted":
+                            targets_to_remove.append(target)
+
+                    if not output_integrity_ok:
+                        preserve_pipeline_stage(
+                            failure_code="PIPELINE_OUTPUT_INTEGRITY_UNCERTAIN",
+                            recovery_code="PIPELINE_OUTPUT_PRESERVED",
+                            failure_detail=f"pipeline_output_preserved:{entry.name}",
+                        )
+                        continue
+
+                    cleanup_failed = False
+                    for target in targets_to_remove:
+                        try:
+                            target.unlink()
+                            cleaned_uncommitted += 1
+                            try:
+                                if not any(target.parent.iterdir()):
+                                    target.parent.rmdir()
+                            except OSError as exc:
+                                integrity_failures.append(
+                                    "pipeline_output_directory_cleanup_failed:"
+                                    f"{target.name}:{type(exc).__name__}"
+                                )
+                        except OSError as exc:
+                            cleanup_failed = True
+                            integrity_failures.append(
+                                f"pipeline_output_cleanup_failed:{target.name}:{type(exc).__name__}"
+                            )
+                            break
+
+                    if cleanup_failed:
+                        preserve_pipeline_stage(
+                            failure_code="PIPELINE_RECOVERY_CLEANUP_INCOMPLETE",
+                            recovery_code="PIPELINE_OUTPUT_CLEANUP_INCOMPLETE",
+                            failure_detail=f"pipeline_output_preserved:{entry.name}",
+                        )
+                        continue
+
+                    try:
+                        shutil.rmtree(entry)
+                        cleaned_staging += 1
+                        if assessment.outcome == "committed":
+                            cleaned_remnants += len(artifacts)
+                    except OSError as exc:
+                        preserve_pipeline_stage(
+                            failure_code="PIPELINE_RECOVERY_CLEANUP_INCOMPLETE",
+                            recovery_code="PIPELINE_STAGING_CLEANUP_INCOMPLETE",
+                            failure_detail=(
+                                f"pipeline_staging_cleanup_failed:{entry.name}:{type(exc).__name__}"
+                            ),
+                        )
+                        continue
+
+                    if (
+                        assessment.outcome == "committed"
+                        and authorization is not None
+                        and authorization.execution_status == "running"
+                    ):
+                        finish_pipeline_authorization_execution_tx(
+                            session_factory,
+                            auth_nonce_sha256=authorization.auth_nonce_sha256,
+                            finished_at_utc=dt.datetime.now(dt.UTC),
+                            failure_code=None,
+                        )
+                        reconciled_pipeline_successes.add(entry.name)
+                    continue
 
                 if manifest is not None and session_factory is not None:
                     items_raw = manifest.get("artifacts")
@@ -1188,8 +2242,12 @@ def reconcile_workspace_ingestion(
                                         try:
                                             if not any(target.parent.iterdir()):
                                                 target.parent.rmdir()
-                                        except OSError:
-                                            pass
+                                        except OSError as exc:
+                                            if pipeline_stage:
+                                                integrity_failures.append(
+                                                    "pipeline_output_directory_cleanup_failed:"
+                                                    f"{art_id_raw}:{type(exc).__name__}"
+                                                )
                                 except Exception:  # noqa: BLE001
                                     integrity_failures.append(art_id_raw)
                             else:
@@ -1221,8 +2279,46 @@ def reconcile_workspace_ingestion(
                     except Exception:  # noqa: BLE001
                         pass
 
-                shutil.rmtree(entry, ignore_errors=True)
-                cleaned_staging += 1
+                if pipeline_stage:
+                    try:
+                        shutil.rmtree(entry)
+                        cleaned_staging += 1
+                    except OSError:
+                        integrity_failures.append(f"pipeline_staging_cleanup_failed:{entry.name}")
+                else:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    cleaned_staging += 1
+
+        if pending_pipeline_recovery:
+            assert session_factory is not None
+            for execution, stage_path, output_path in pending_pipeline_recovery.values():
+                stage_name = f"pipex_{execution.execution_id.value}"
+                if stage_name in reconciled_pipeline_successes:
+                    continue
+                if stage_path.exists() or _directory_has_entries(output_path):
+                    updated = reconcile_pipeline_authorization_execution_tx(
+                        session_factory,
+                        auth_nonce_sha256=execution.auth_nonce_sha256,
+                        finished_at_utc=dt.datetime.now(dt.UTC),
+                        failure_code="PIPELINE_RECOVERY_CLEANUP_INCOMPLETE",
+                        recovery_code="STAGING_OR_OUTPUT_REMAINS",
+                        terminal_status="indeterminate",
+                    )
+                    if updated:
+                        indeterminate_pipeline_executions += 1
+                        integrity_failures.append(
+                            f"pipeline_execution_indeterminate:{execution.execution_id.value}"
+                        )
+                else:
+                    updated = reconcile_pipeline_authorization_execution_tx(
+                        session_factory,
+                        auth_nonce_sha256=execution.auth_nonce_sha256,
+                        finished_at_utc=dt.datetime.now(dt.UTC),
+                        failure_code="PARENT_INTERRUPTED_BEFORE_FINALIZATION",
+                        recovery_code=None,
+                        terminal_status="failed",
+                    )
+                    reconciled_pipeline_failures += int(updated)
 
         # Reconcile any orphaned RUNNING transformation attempts without active workers.
         if session_factory is not None:
@@ -1267,6 +2363,8 @@ def reconcile_workspace_ingestion(
         integrity_failures=tuple(integrity_failures),
         reconciled_deletion_rollbacks=reconciled_del_rollbacks,
         reconciled_deletion_purges=reconciled_del_purges,
+        reconciled_pipeline_execution_failures=reconciled_pipeline_failures,
+        indeterminate_pipeline_executions=indeterminate_pipeline_executions,
     )
 
 

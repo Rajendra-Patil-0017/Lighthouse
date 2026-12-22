@@ -40,6 +40,8 @@ flowchart TD
 6. `artifacts` across all registered `ArtifactCategory` values (`source_snapshot`, `canonical_dataset`, and reserved categories `processed_output`, `quarantine`, `staging`, `orphan`, `preview`)
 7. `datasets` root row
 
+Pipeline execution outputs and bounded lineage sidecars are registered as `processed_output` rows in `artifacts` only after all published files pass integrity verification. The artifact rows are committed together before the staging ownership manifest is removed. Startup reconciliation binds the manifest to its staging execution ID and persisted authorization identity when available, and requires exact all-or-none artifact metadata parity before cleanup. Missing ownership proof, partial or conflicting rows, or failed file verification preserves the manifest, staging evidence, and published files. Dataset deletion inventories and validates registered files through the same dataset ownership, path-safety, relocation, rollback, and purge flow as other registered artifacts. An uncertain artifact-metadata commit preserves both published files and the staging manifest for reconciliation; a confirmed rollback removes the published files or leaves the manifest for recovery if filesystem cleanup fails.
+
 Cross-dataset FK corruption (e.g., another dataset's materialization or snapshot referencing an artifact of the target dataset) or broken metadata references are flagged immediately as `BLOCKER` issues. Same-content artifacts (`sha256_hex` match in another dataset with distinct `dataset_id`, `artifact_id`, and `relative_path`) are counted for visibility (`same_content_other_dataset_artifact_count`) and **never** block deletion or create plan staleness.
 
 ---
@@ -118,6 +120,8 @@ Artifact moves use `staging/del_<operation_id>/artifacts/<artifact_id>.art`. Des
 Before metadata commit, failures restore staged owned files exactly; conflicts or unresolved restoration move the journal to `recovery_blocked` and preserve staged data. After commit, startup and request recovery purge only the journal's explicit inventory and remove the empty operation directory. Unknown `del_*` directories are reported but never deleted blindly.
 
 POSIX recovery additionally recognizes the interrupt window after `os.link()` succeeds but before source `os.unlink()` completes. Recovery is allowed only while the operation is durably pre-commit, both locations are contained regular files, both reference the exact recorded device/inode and registered byte size, `st_nlink == 2`, and no unexpected third link exists. Recovery removes only the staging duplicate and preserves the original path. Different identities, extra hard links, replacements, committed metadata, or uncertain journal state remain blocked.
+
+Pipeline output files created before durable `processed_output` registration was added may have no artifact rows because their staging manifests were already removed. Their ownership cannot be inferred safely from filenames alone. They are not backfilled or automatically deleted; any legacy orphan inventory requires separate operator review.
 
 ## 9. HTTP Contracts and Privacy
 

@@ -1,7 +1,7 @@
 # Technical Decisions Register
 
 > **Specification status:** Consolidated working specification compiled from approved Part 0.2 requirements. The original `DataForge` Master Project Blueprint v0.2 PDF and Technical Decision Addendum 001 are not present in this workspace.
-> **Implementation note:** None of these production behaviors are implemented yet; documenting a decision does not mark it implemented.
+> **Implementation note:** This register defines requirements, not implementation status. Current milestone status and implementation boundaries are tracked in the roadmap and linked architecture documents.
 
 ---
 
@@ -40,6 +40,7 @@
 - **Status**: `Confirmed requirement`
 - **Relevant risks**: Miscounting multi-rule row violations could distort quarantine percentages near threshold boundaries.
 - **Required future verification**: Acceptance tests `DF-T003`, `DF-T004`, `DF-T005`, and `DF-T015`.
+- **Part 5.1 implementation boundary**: Version-bound `not_null`, exact numeric-comparison, and typed `allowed_values` predicates are evaluated before publication. Critical and Standard failures block at the current 0% Standard tolerance; Warning failures are reported without blocking. Quarantine artifacts, duplicate conflicts, and nonzero Standard tolerance remain Part 5.2 work. See [PIPELINE_QUALITY_CONTRACTS.md](architecture/PIPELINE_QUALITY_CONTRACTS.md).
 
 ---
 
@@ -57,6 +58,102 @@
 - **Status**: `Confirmed requirement`
 - **Relevant risks**: Exact accounting when one record fails casting while a same-ID sibling succeeds requires careful fixture design.
 - **Required future verification**: Detailed acceptance fixtures and tests `DF-T006` and `DF-T007` prior to engine implementation.
+
+---
+
+### Part 5.2 finalized reconciliation (TD-002 / TD-003)
+
+- **Finalized 5.2 contract representation**: Historical 5.1
+  `pipeline_quality_contract_v1` representations and fingerprints are immutable.
+  New Part 5.2 versions use `pipeline_quality_contract_v2`; the 5.2 fields are
+  not appended to historical v1 canonical JSON.
+- **Missing identifiers**: A v2 duplicate policy must explicitly choose
+  `accept` or `quarantine`. `accept` means missing identity is not a reason
+  for quarantine; other quality rules continue, missing-key records cannot enter
+  identifier duplicate grouping, and source/disposition identity is preserved.
+  A quarantine policy must explicitly choose `STANDARD` or `CRITICAL`; there
+  is no implicit missing-key severity or disposition. Missing-key quarantines
+  may consume Standard tolerance only when severity is `STANDARD`.
+- **Optional duplicate handling**: `duplicate_handling` is optional in v2.
+  Omission disables duplicate-key checking and must not require `key_columns`.
+  When present, it requires validated ordered, unique, non-empty source
+  `key_columns`, an explicit missing identifier policy, and an exact duplicate
+  disposition. Historical v1 representations/fingerprints are unchanged.
+- **Duplicate conflicts**: Conflicting identifier groups are `Critical`,
+  and every source record in a conflicting group is quarantined. Conflict
+  records block publication and are never chosen arbitrarily.
+- **Duplicate detection boundary**: Duplicate and missing-key detection occurs
+  on canonical source records before casts, filters, or transformations. It
+  must preserve source ordinals and source-to-output lineage. Cross-snapshot
+  identifier reuse remains allowed.
+- **Exact duplicates**: Exact duplicate source rows are preserved by default.
+  `deduplicate` requires explicit approved v2 policy and deterministic survivor
+  selection; the earliest canonical source ordinal is the survivor. Removed
+  records are accounted exactly and receive a removed-disposition with lineage
+  to the survivor.
+- **Unique disposition**: Every original source record receives exactly one
+  terminal disposition (`accepted`, `quarantined`, `rejected`, or
+  `removed_duplicate`) and may carry multiple reason codes.
+- **Publication gates**: Publication requires no Critical disposition/reason,
+  Standard affected-source ratio within the approved version-specific
+  tolerance, and at least one accepted source record. An entirely quarantined
+  or empty accepted set cannot publish successfully even if tolerance is 100%.
+- **Canonical source comparison**: Decimal values compare exactly, dates and
+  timestamps use explicit canonical representations/timezone policy, null is
+  distinct from empty string, strings are exact and untrimmed, and numeric
+  identifiers preserve source representation. Unsupported or ambiguous values
+  make duplicate evaluation fail safely; they are never silently coerced.
+- **Timestamp canonicalization**: For timestamp-bearing source comparison,
+  v2 duplicate handling requires an explicit version-bound policy. Aware
+  timestamps normalize to UTC for comparison while original offset/zone/text
+  remain lineage metadata. Naive timestamps require an explicit IANA/`tzdata`
+  zone and an explicit reject policy for ambiguous/nonexistent local times.
+  Host timezone, DST fold choice, gap shift, and platform timezone APIs must
+  not affect duplicate identity. Date-only values remain distinct from
+  timestamps. Unsupported precision/representations fail closed. This policy
+  is included in execution identity and must be reproducible across Windows,
+  Linux, and macOS.
+- **Canonical key serialization**: Source duplicate keys use
+  length-delimited, type-tagged, versioned canonical bytes. Null, empty string,
+  Boolean, integer, decimal with scale, string, date, timestamp, and
+  unsupported/nested values have closed distinctions or fail closed. No
+  floating point, `str(value)`, Python object representation, implicit trimming,
+  normalization, or numeric/text coercion is canonical identity. Ordinary
+  persisted unsalted hashes of low-entropy identifiers are prohibited as
+  privacy-safe lineage; persisted fingerprints use keyed HMAC-SHA-256 or opaque
+  per-execution identifiers.
+- **Artifacts**: Successful executions may publish verified processed output
+  plus quarantine/lineage artifacts atomically as an execution publication set.
+  Blocked executions publish no successful processed output or successful
+  output pointer. Their verified quarantine and disposition/lineage evidence is
+  preserved and registered as execution-owned evidence, remains inspectable
+  through an execution-evidence mechanism, and is never silently discarded.
+  `ArtifactORM` supplies dataset/category/path/checksum/size registration,
+  but is not itself execution ownership and has no direct execution foreign
+  key.
+- **Execution-evidence ownership**: The smallest safe recommendation is a
+  dedicated execution-evidence record per registered evidence artifact, binding
+  the artifact/dataset composite to exact authorization nonce, execution,
+  dataset, role/type, checksum/size, and evidence-set state. Constraints/
+  triggers or an equivalent repository transaction must prove cross-record
+  consistency. Extending `ArtifactORM` alone is weaker and a separate large
+  evidence subsystem is unnecessary. Paths use opaque allowlisted IDs and
+  validated execution-relative segments; no prefix or directory is ownership
+  proof. Database failure/uncertain commit remains indeterminate, and startup
+  recovery distinguishes valid, incomplete, ambiguous, and orphan/unrelated
+  evidence. Ambiguous/unregistered files are preserved. Dataset deletion
+  inventories only complete registered evidence and never infers or deletes
+  ambiguous/unrelated files.
+- **Evidence classes**: (1) successful dataset artifacts are successful
+  processed-output publication rows; (2) blocked-execution evidence is
+  inspected as evidence and never promoted to successful output; (3)
+  ambiguous/unregistered files have no complete proven binding and remain
+  recovery evidence.
+- **Partial work note**: Existing partial fields named
+  `standard_tolerance_percent` and `duplicate_handling` in current worktree
+  code are not a substitute for the v2 design. The partial implementation's
+  post-transformation duplicate detection and incomplete preservation/dedup
+  behavior must not be treated as approved 5.2 behavior.
 
 ---
 
@@ -380,4 +477,24 @@
 
 - **Canonical-Only HTTP Exposure & Single-Use Manual Authorization (`Implemented`)**: Public HTTP endpoints (`POST /plan`, `POST /authorize`, `POST /execute`) accept only succeeded `canonical_v1` materializations (keeping derived-input `transformed_tabular_v1` transformations internal until multi-hop ownership/UI semantics are approved in Part `3.4+`/`Phase 4`). Execution requires an explicit server-issued HMAC-SHA256 confirmation token (`lh_trauth_v1`, `max_confirmation_token_length = 2,048`, TTL `600s`, `explicit_confirmation=True`) bound to exact dataset, materialization, input artifact/SHA-256/schema, configuration fingerprint, operation/registry/engine versions, and unique nonce hash; failed tokens cannot be replayed (`409 TRANSFORMATION_AUTHORIZATION_CONSUMED`), while exact succeeded executions can replay or reuse immutably (`200 OK`) after full persisted & on-disk SHA-256 verification.
 - **Supervised Execution, Alembic `b8c9d0e1f2a3` & Crash-Safe Staging (`Implemented`)**: Reuses `WorkspaceIngestionLock`, Level 2 `copy_verified_file_to_destination`, supervised subprocess isolation (`worker_runner.py` with `POLARS_MAX_THREADS=2`, Win32 `KILL_ON_CLOSE` + memory-cap Job Object, and `.transformation_job_release` handshake), and `StagedTransformationWorkspace` (`staging/tx_<id>/` multi-artifact manifest publishing typed `transformed_tabular_v1` output Parquet and single Zstd `bounded_sidecar_artifact` lineage Parquet exclusively under `outputs/<dataset_id>/<execution_id>/` as `processed_output`). Alembic migration `b8c9d0e1f2a3` adds `transformation_executions` (partial unique index on `logical_execution_id WHERE status = 'succeeded'`, composite `ON DELETE RESTRICT` FKs) and `transformation_authorization_consumptions`; `reconcile_workspace_ingestion` cleans uncommitted outputs and marks crashed `running` attempts `failed` while preserving committed outputs intact (`PART_3_3_FINAL_ACCEPTANCE.md`).
-- **Dataset Deletion Integration & Preserved Deferred Boundaries (`Implemented`)**: `DeletionDependencyInventory`, fingerprint computation, `discover_dataset_deletion_dependencies_tx`, and `commit_dataset_metadata_deletion_tx` include transformation executions, `processed_output` output/sidecar artifacts, authorization consumptions, and `ACTIVE_TRANSFORMATION_RUNNING` blockers. Canonical preview (`/preview`) and profiling (`/profiles`) continue rejecting non-`canonical_v1` inputs cleanly. `Part 3.4` recommendations, `Phase 4+` pipelines/quarantine/recovery, `Part 6.1` feature UI (`0/10` outreach gate), real-POSIX hard-link tests, and `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`.
+- **Dataset Deletion Integration & Preserved Deferred Boundaries (`Implemented`)**: `DeletionDependencyInventory`, fingerprint computation, `discover_dataset_deletion_dependencies_tx`, and `commit_dataset_metadata_deletion_tx` include transformation executions, `processed_output` output/sidecar artifacts, authorization consumptions, and `ACTIVE_TRANSFORMATION_RUNNING` blockers. Canonical preview (`/preview`) and profiling (`/profiles`) continue rejecting non-`canonical_v1` inputs cleanly. Part 3.4 and Phase 4 were deferred at this milestone; their current status is recorded in the roadmap. `Part 6.1` feature UI (`0/10` outreach gate), real-POSIX hard-link tests, and `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`.
+
+### Recommendation and Preview Engine Integration (`Part 3.4`)
+
+- **Deterministic Evidence-Backed Persistence (`Alembic c9d0e1f2a3b4`)**: `RecommendationPolicy` bounds request bodies (`64 KiB`), persisted payload bytes (`8 MiB`), pagination limits (`25`/`100` history, `50`/`100` items), and wire responses (`1 MiB`). `recommendation_sets` enforces strict composite `ON DELETE RESTRICT` ownership FKs onto `source_snapshots`, `artifacts`, `connector_materializations`, `profiling_records`, and nullable `quality_assessment_records` (guarded by `IS NOT NULL` checks in `ck_rec_assessment_binding_consistency` to avoid SQL three-valued `UNKNOWN` bypasses) plus unique `set_identity_fingerprint` for exact idempotent reuse (`200 OK`) after full Level 2 canonical Parquet + JSON SHA-256 verification.
+- **Read-Only Transformation Impact Simulation & Strict Separation of Authority**: Both `POST /api/v1/recommendation-sets/{id}/items/{item_id}/preview` and `POST /api/v1/materializations/{id}/transformations/preview` share supervised subprocess execution (`simulate_transformation_impact` inside `worker_runner.py` using `prv_<16-hex>` ephemeral staging dirs), enforce live materialization/profile/assessment ownership before simulation, reject non-executable advisories (`409`), reject caller configuration overrides on item-bound previews (`400`), report exact non-overlapping row/cell/failure counts without raw values (`blocked_conversion_failure` vs `executable_verified`), and never issue confirmation tokens or execute persisted transformations.
+- **Deletion Integration & Preserved Scope**: `DeletionDependencyInventory`, deterministic plan fingerprints, `discover_dataset_deletion_dependencies_tx`, and `commit_dataset_metadata_deletion_tx` account for and atomically delete dataset-owned `recommendation_sets` before parent assessments and profiles while isolating unrelated datasets. Active deletion journals block recommendation generation, retrieval, and preview (`409`). Phase 4 pipeline work was out of scope at this milestone and is now documented below; Phase 5+, `Part 6.1` UI (`0/10` outreach gate), real-POSIX checks, and `DF-T001`–`DF-T015` remain `NOT IMPLEMENTED`.
+
+### Pipeline Governance and Authorization Outcome Semantics (`Part 4.3`)
+
+- **Persisted Definition and Decision Integrity**: Canonical pipeline-version JSON is checked against every duplicated definition column before approval, authorization, execution, or detail retrieval. Approval decisions are append-only and transition-bound; the current lifecycle state, approval pointer, timestamps, pipeline/version identity, and definition fingerprint must agree with the complete decision chain.
+- **Single-Use Execution Lifecycle**: A short SQLite `BEGIN IMMEDIATE` transaction verifies the exact source snapshot and materialization context and commits the authorization nonce before isolated execution; no database transaction is held during worker execution. The authorization is never rolled back or reusable. Catchable success, worker failure/timeout, cancellation, and publication failure finalize its ledger row as `succeeded` or `failed` with a completion timestamp and stable error code.
+- **Crash Boundary**: Part 4.4 adds persisted worker identity and startup reconciliation for authorizations left `started` or `running`. The nonce remains consumed through every terminal or indeterminate outcome; no recovery path retries execution or treats incomplete evidence as success. Migration `d1e2f3a4b5c6` remains unchanged; the forward lifecycle migration is `e2f3a4b5c6d7`. No release/deployment evidence is available for these migrations.
+- **Part 4.3 Verification**: Part 4.3 was accepted with warnings after its backend suite passed (`368` passed, `1` skipped), and Ruff, formatting, and mypy checks passed.
+
+### Pipeline Worker and Execution Lifecycle (`Part 4.4`)
+
+- **Durable Lifecycle and Lock Ownership**: A generated execution ID is stored with the single-use authorization before worker launch. Authorization consumption, worker startup recording, execution, and outcome finalization occur while holding the existing `WorkspaceIngestionLock`; no SQLite transaction is held across worker execution. The worker PID and UTC start time are committed before its release handshake, and the supervisor terminates the child if any post-spawn startup setup fails.
+- **Crash Recovery and Failure Semantics**: `reconcile_workspace_ingestion()` rechecks incomplete authorization rows while holding the workspace lock. It binds each pipeline manifest to its `pipex_` staging-directory execution ID and, when present, the persisted authorization's execution and dataset IDs. Before cleanup it compares the complete database artifact set to manifest IDs, dataset, category, relative paths, checksums, and sizes; absent authorization plus absent artifact metadata, partial/conflicting metadata, or unverified output preserves the manifest, staging directory, and published files. Interrupted executions with safely removed uncommitted staging become `failed`; active workers, malformed or misbound manifests, conflicting metadata, surviving outputs without staging, and incomplete cleanup remain `indeterminate` where the lifecycle permits. Reconciliation is idempotent and never publishes, resumes, or replays work.
+- **Persistence and Migration**: Migration `e2f3a4b5c6d7` adds nullable execution identity/worker/recovery fields for compatibility with existing Part 4.3 rows, a unique partial execution-ID index, and transition/immutability guards. Legacy rows remain readable and are reconciled conservatively. Downgrade is allowed only when no new lifecycle evidence would be discarded; no historical migration was rewritten.
+- **Acceptance Verification**: `372` backend tests passed and `1` skipped. The required lock/sync, Ruff, formatting, and mypy checks passed. Part 4.1–4.3 regression suites passed (`37` tests), and Windows-specific storage/worker regressions passed (`9` tests). Native POSIX behavior remains unverified; the historical Windows staged-Parquet `FileNotFoundError` remains unresolved. Migration release/deployment status is unverified.

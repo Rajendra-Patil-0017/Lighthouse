@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,13 +19,17 @@ from lighthouse_engine.config import (
     PreviewResourcePolicy,
 )
 from lighthouse_engine.domain.connectors import ConnectorConfig
+from lighthouse_engine.domain.quality_contracts import QualityContractResult
 from lighthouse_engine.errors import (
     ConnectorSelectionRequiredError,
     ConnectorValidationError,
     DataIntegrityError,
     InvalidInputError,
     InvalidTransformationAuthorizationError,
+    LighthouseError,
     PayloadTooLargeError,
+    PipelineCancelledError,
+    PipelineIntegrityFailedError,
     ProfilingCancelledError,
     ProfilingInvalidResultError,
     ProfilingResourceLimitError,
@@ -161,6 +166,7 @@ def _supervise_worker_json_ipc(
     worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
     fault_hook: Any | None = None,
     active_pids: list[int] | None = None,
+    on_started: Callable[[int], None] | None = None,
 ) -> tuple[dict[str, Any], float]:
     """Spawn supervised isolated child subprocess, enforce deadline, and decode JSON result."""
     started = time.monotonic()
@@ -184,45 +190,61 @@ def _supervise_worker_json_ipc(
             stderr=stderr_file,
             shell=False,
         )
-        process_memory_limit_bytes: int | None = None
-        if (
-            request_payload.get("operation") == "profiling"
-            and request_payload["profiling_policy"].get("windows_process_memory_limit_bytes")
-            is not None
-        ):
-            process_memory_limit_bytes = int(
-                request_payload["profiling_policy"]["windows_process_memory_limit_bytes"]
-            )
-        elif (
-            request_payload.get("operation") in {"transformation", "impact_preview"}
-            and request_payload["transformation_policy"].get("windows_process_memory_limit_bytes")
-            is not None
-        ):
-            process_memory_limit_bytes = int(
-                request_payload["transformation_policy"]["windows_process_memory_limit_bytes"]
-            )
-        job_handle = (
-            _attach_win32_kill_on_close_job(
-                proc.pid,
-                process_memory_limit_bytes=process_memory_limit_bytes,
-            )
-            if proc.pid
-            else None
-        )
-        if request_payload.get("operation") == "profiling":
-            release_path = staging_dir / ".profiling_job_release"
-            release_path.write_bytes(b"release")
-        elif request_payload.get("operation") == "transformation":
-            release_path = staging_dir / ".transformation_job_release"
-            release_path.write_bytes(b"release")
-        elif request_payload.get("operation") == "impact_preview":
-            release_path = staging_dir / ".impact_preview_job_release"
-            release_path.write_bytes(b"release")
-        if active_pids is not None and proc.pid is not None:
-            active_pids.append(proc.pid)
-
-        deadline = started + deadline_seconds
+        job_handle: int | None = None
         try:
+            process_memory_limit_bytes: int | None = None
+            if (
+                request_payload.get("operation") == "profiling"
+                and request_payload["profiling_policy"].get("windows_process_memory_limit_bytes")
+                is not None
+            ):
+                process_memory_limit_bytes = int(
+                    request_payload["profiling_policy"]["windows_process_memory_limit_bytes"]
+                )
+            elif (
+                request_payload.get("operation") in {"transformation", "impact_preview"}
+                and request_payload["transformation_policy"].get(
+                    "windows_process_memory_limit_bytes"
+                )
+                is not None
+            ):
+                process_memory_limit_bytes = int(
+                    request_payload["transformation_policy"]["windows_process_memory_limit_bytes"]
+                )
+            elif (
+                request_payload.get("operation") == "pipeline_execution"
+                and request_payload["pipeline_policy"].get("windows_process_memory_limit_bytes")
+                is not None
+            ):
+                process_memory_limit_bytes = int(
+                    request_payload["pipeline_policy"]["windows_process_memory_limit_bytes"]
+                )
+            job_handle = (
+                _attach_win32_kill_on_close_job(
+                    proc.pid,
+                    process_memory_limit_bytes=process_memory_limit_bytes,
+                )
+                if proc.pid
+                else None
+            )
+            if on_started is not None and proc.pid is not None:
+                on_started(proc.pid)
+            operation = request_payload.get("operation")
+            release_path: Path | None = None
+            if operation == "profiling":
+                release_path = staging_dir / ".profiling_job_release"
+            elif operation == "transformation":
+                release_path = staging_dir / ".transformation_job_release"
+            elif operation == "impact_preview":
+                release_path = staging_dir / ".impact_preview_job_release"
+            elif operation == "pipeline_execution":
+                release_path = staging_dir / ".pipeline_job_release"
+            if release_path is not None:
+                release_path.write_bytes(b"release")
+            if active_pids is not None and proc.pid is not None:
+                active_pids.append(proc.pid)
+
+            deadline = started + deadline_seconds
             while True:
                 if callable(fault_hook):
                     fault_hook("during_worker_running")
@@ -235,6 +257,10 @@ def _supervise_worker_json_ipc(
                     if request_payload.get("operation") in {"transformation", "impact_preview"}:
                         raise TransformationCancelledError(
                             "Transformation operation was cancelled before completion."
+                        )
+                    if request_payload.get("operation") == "pipeline_execution":
+                        raise PipelineCancelledError(
+                            "Pipeline execution was cancelled before completion."
                         )
                     raise WorkerFailedError("Isolated worker was cancelled by request abort.")
 
@@ -304,6 +330,10 @@ def _supervise_worker_json_ipc(
             raise TransformationIntegrityFailedError(pub_msg, context=ctx)
         if err_code == "TRANSFORMATION_CANCELLED":
             raise TransformationCancelledError(pub_msg, context=ctx)
+        if err_code == "PIPELINE_CANCELLED":
+            raise PipelineCancelledError(pub_msg, context=ctx)
+        if err_code == "PIPELINE_INTEGRITY_FAILED":
+            raise PipelineIntegrityFailedError(pub_msg, context=ctx)
         if err_code == "PROFILING_RESOURCE_LIMIT_EXCEEDED":
             raise ProfilingResourceLimitError(
                 pub_msg,
@@ -758,6 +788,124 @@ def run_isolated_impact_preview_worker(
         limitations=tuple(str(lim) for lim in raw_lim),
         sampled_peak_rss_bytes=rss_val,
         duration_ms=duration_ms,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineWorkerOutput:
+    """Validated bounded summary returned by an isolated pipeline execution worker."""
+
+    output_representation_version: str
+    output_schema: dict[str, Any]
+    output_schema_fingerprint: str
+    output_byte_size: int
+    output_sha256_hex: str
+    provenance: dict[str, Any]
+    sidecar_lineages: tuple[dict[str, Any], ...]
+    sampled_peak_rss_bytes: int | None
+    duration_ms: float
+    quality_contract_result: QualityContractResult | None = None
+    evidence_files: tuple[dict[str, Any], ...] = ()
+
+
+def run_isolated_pipeline_worker(
+    *,
+    parquet_path: Path,
+    staging_dir: Path,
+    output_parquet_path: Path,
+    pipeline_version: dict[str, Any],
+    input_schema: dict[str, Any],
+    input_identity: dict[str, Any],
+    pipeline_policy: dict[str, Any],
+    cancel_event: threading.Event | None = None,
+    worker_module: str = "lighthouse_engine.infrastructure.connectors.worker_runner",
+    fault_hook: Any | None = None,
+    active_pids: list[int] | None = None,
+    on_started: Callable[[int], None] | None = None,
+    approved_column_mapping: dict[str, str] | None = None,
+) -> PipelineWorkerOutput:
+    """Spawn an isolated supervised subprocess executing a full linear pipeline."""
+    request_payload: dict[str, Any] = {
+        "operation": "pipeline_execution",
+        "protocol_version": "lh_pipeline_worker_v1",
+        "parquet_path": str(parquet_path),
+        "staging_dir": str(staging_dir),
+        "output_parquet_path": str(output_parquet_path),
+        "pipeline_version": pipeline_version,
+        "input_schema": input_schema,
+        "input_identity": input_identity,
+        "pipeline_policy": pipeline_policy,
+    }
+    if approved_column_mapping is not None:
+        request_payload["approved_column_mapping"] = dict(approved_column_mapping)
+    parsed, duration_ms = _supervise_worker_json_ipc(
+        request_payload=request_payload,
+        staging_dir=staging_dir,
+        deadline_seconds=float(pipeline_policy["worker_deadline_seconds"]),
+        kill_grace_seconds=float(pipeline_policy["worker_kill_grace_seconds"]),
+        polars_max_threads=int(pipeline_policy["polars_max_threads"]),
+        max_worker_output_bytes=int(pipeline_policy["max_worker_output_bytes"]),
+        cancel_event=cancel_event,
+        worker_module=worker_module,
+        fault_hook=fault_hook,
+        active_pids=active_pids,
+        on_started=on_started,
+    )
+    if parsed.get("protocol_version") != "lh_pipeline_worker_v1":
+        raise WorkerFailedError("Pipeline worker returned unsupported protocol version.")
+
+    try:
+        out_rep = str(parsed["output_representation_version"])
+        out_schema = parsed["output_schema"]
+        out_schema_fp = str(parsed["output_schema_fingerprint"])
+        out_size = int(parsed["output_byte_size"])
+        out_sha = str(parsed["output_sha256_hex"])
+        provenance = parsed["provenance"]
+        sidecars_raw = parsed["sidecar_lineages"]
+        rss_raw = parsed.get("sampled_peak_rss_bytes")
+        rss_val = (
+            int(rss_raw) if isinstance(rss_raw, int) and not isinstance(rss_raw, bool) else None
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WorkerFailedError("Pipeline worker output is missing required fields.") from exc
+
+    if (
+        not isinstance(out_schema, dict)
+        or not isinstance(provenance, dict)
+        or not isinstance(sidecars_raw, list)
+        or not all(isinstance(item, dict) for item in sidecars_raw)
+    ):
+        raise WorkerFailedError("Pipeline worker output field types are invalid.")
+
+    quality_raw = parsed.get("quality_contract_result")
+    if quality_raw is None:
+        quality_result = None
+    else:
+        try:
+            quality_result = QualityContractResult.from_mapping(quality_raw)
+        except LighthouseError as exc:
+            raise WorkerFailedError(
+                "Pipeline worker returned an invalid quality contract result."
+            ) from exc
+
+    evidence_raw = parsed.get("evidence_files", [])
+    if not isinstance(evidence_raw, list) or not all(
+        isinstance(item, dict) for item in evidence_raw
+    ):
+        raise WorkerFailedError("Pipeline worker evidence_files field is invalid.")
+
+    return PipelineWorkerOutput(
+        output_representation_version=out_rep,
+        output_schema=out_schema,
+        output_schema_fingerprint=out_schema_fp,
+        output_byte_size=out_size,
+        output_sha256_hex=out_sha,
+        provenance=provenance,
+        sidecar_lineages=tuple(sidecars_raw),
+        sampled_peak_rss_bytes=rss_val,
+        duration_ms=duration_ms,
+        quality_contract_result=quality_result,
+        evidence_files=tuple(evidence_raw),
     )
 
 

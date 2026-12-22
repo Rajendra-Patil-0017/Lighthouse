@@ -112,11 +112,11 @@ describe("Lighthouse foundation frontend", () => {
     renderApp(["/"]);
     await screen.findByText("5/5 foundation checks ready");
 
-    await user.click(screen.getByRole("link", { name: "Datasets (Planned)" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Datasets & Snapshots" })).toBeInTheDocument();
-    expect(screen.getByText(/Planned · Phase 2–3/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Datasets" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Datasets & Profiling" })).toBeInTheDocument();
+    expect(screen.getByText(/Provisional workspace \(Part 6\.1\)/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("link", { name: "Return to Overview" }));
+    await user.click(screen.getByRole("link", { name: "Overview" }));
     expect(await screen.findByRole("heading", { name: "Workspace Overview" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: "System & Settings" }));
@@ -223,7 +223,7 @@ describe("Lighthouse foundation frontend", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(screen.getByRole("heading", { level: 1, name: "Datasets & Snapshots" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Datasets & Profiling" })).toBeInTheDocument();
   });
 
   it("distinguishes proxy 502 disconnection from genuine backend 500 and clears stale state on recovery", async () => {
