@@ -14,6 +14,12 @@ import type {
   QualityContractSeverity,
   TransformationSchemaColumnPayload,
 } from "@/lib/api/pipelinesContracts";
+import {
+  buildStepPayload,
+  defaultDraftStep,
+  type DraftStep,
+  type SupportedStepOperation,
+} from "@/features/pipelines/stepPayload";
 import { LighthouseApiError } from "@/lib/api/client";
 
 function formatError(err: unknown): string {
@@ -165,104 +171,6 @@ export function CreatePipelineDialog({
       </form>
     </ModalShell>
   );
-}
-
-type SupportedOp = PipelineStepPayload["configuration"]["operation"];
-
-interface DraftStep {
-  id: string;
-  operation: SupportedOp;
-  columnsCsv: string;
-  targetColumn: string;
-  renameFrom: string;
-  renameTo: string;
-  replaceFrom: string;
-  replaceTo: string;
-  missingTokensCsv: string;
-  castType: "Int64" | "Decimal" | "Boolean" | "Date";
-  castPrecision: string;
-  castScale: string;
-}
-
-function defaultDraftStep(index: number): DraftStep {
-  return {
-    id: `step_${String(index + 1)}`,
-    operation: "trim_whitespace",
-    columnsCsv: "",
-    targetColumn: "",
-    renameFrom: "",
-    renameTo: "",
-    replaceFrom: "",
-    replaceTo: "",
-    missingTokensCsv: "N/A,NA,null",
-    castType: "Int64",
-    castPrecision: "18",
-    castScale: "2",
-  };
-}
-
-function buildStepPayload(step: DraftStep, index: number): PipelineStepPayload {
-  let parameters: Record<string, unknown>;
-  switch (step.operation) {
-    case "trim_whitespace": {
-      const cols = step.columnsCsv
-        .split(",")
-        .map((c) => c.trim())
-        .filter(Boolean);
-      parameters = { columns: cols };
-      break;
-    }
-    case "rename_columns":
-      parameters = { renames: [{ source: step.renameFrom.trim(), target: step.renameTo.trim() }] };
-      break;
-    case "replace_values":
-      parameters = {
-        column: step.targetColumn.trim(),
-        replacements: [{ from: step.replaceFrom, to: step.replaceTo }],
-      };
-      break;
-    case "normalize_missing_values":
-      parameters = {
-        columns: step.columnsCsv
-          .split(",")
-          .map((c) => c.trim())
-          .filter(Boolean),
-        markers: step.missingTokensCsv
-          .split(",")
-          .map((m) => m.trim())
-          .filter(Boolean),
-      };
-      break;
-    case "cast_column":
-      parameters =
-        step.castType === "Decimal"
-          ? {
-              column: step.targetColumn.trim(),
-              target_type: {
-                logical_type: "Decimal",
-                precision: Number(step.castPrecision),
-                scale: Number(step.castScale),
-              },
-            }
-          : {
-              column: step.targetColumn.trim(),
-              target_type: { logical_type: step.castType },
-            };
-      break;
-    case "remove_exact_duplicates":
-      parameters = { comparison: "all_columns", retention: "first" };
-      break;
-  }
-
-  return {
-    step_index: index,
-    step_id: step.id.trim() || `step_${String(index + 1)}`,
-    configuration: {
-      config_version: "transformation_configuration_v1",
-      operation: step.operation,
-      parameters,
-    },
-  };
 }
 
 export function CreateVersionDialog({
@@ -453,7 +361,7 @@ export function CreateVersionDialog({
                     aria-label={`Step ${String(idx + 1)} operation`}
                     value={step.operation}
                     onChange={(e) => {
-                      const op = e.target.value as SupportedOp;
+                      const op = e.target.value as SupportedStepOperation;
                       setSteps((prev) =>
                         prev.map((s, i) => (i === idx ? { ...s, operation: op } : s)),
                       );
@@ -482,8 +390,7 @@ export function CreateVersionDialog({
                 </div>
               </div>
 
-              {(step.operation === "trim_whitespace" ||
-                step.operation === "normalize_missing_values") && (
+              {step.operation === "trim_whitespace" && (
                 <input
                   type="text"
                   placeholder="Columns (comma-separated, e.g. id, amount)"
@@ -498,18 +405,62 @@ export function CreateVersionDialog({
                 />
               )}
               {step.operation === "normalize_missing_values" && (
-                <input
-                  type="text"
-                  placeholder="Missing markers (comma-separated, e.g. N/A, NA)"
-                  value={step.missingTokensCsv}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setSteps((prev) =>
-                      prev.map((s, i) => (i === idx ? { ...s, missingTokensCsv: v } : s)),
-                    );
-                  }}
-                  className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)]"
-                />
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    placeholder="Column (e.g. campaign)"
+                    value={step.targetColumn}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setSteps((prev) =>
+                        prev.map((s, i) => (i === idx ? { ...s, targetColumn: v } : s)),
+                      );
+                    }}
+                    className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)]"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Exact markers (comma-separated, e.g. N/A, NA)"
+                    value={step.missingTokensCsv}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setSteps((prev) =>
+                        prev.map((s, i) => (i === idx ? { ...s, missingTokensCsv: v } : s)),
+                      );
+                    }}
+                    className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)]"
+                  />
+                  <div className="flex flex-wrap gap-4 text-[11px] text-[var(--text-secondary)]">
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={step.normalizeEmptyString}
+                        onChange={(e) => {
+                          const v = e.target.checked;
+                          setSteps((prev) =>
+                            prev.map((s, i) => (i === idx ? { ...s, normalizeEmptyString: v } : s)),
+                          );
+                        }}
+                      />
+                      Normalize empty string
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={step.normalizeWhitespaceOnly}
+                        onChange={(e) => {
+                          const v = e.target.checked;
+                          setSteps((prev) =>
+                            prev.map((s, i) =>
+                              i === idx ? { ...s, normalizeWhitespaceOnly: v } : s,
+                            ),
+                          );
+                        }}
+                      />
+                      Normalize whitespace-only
+                    </label>
+                  </div>
+                </div>
               )}
               {step.operation === "rename_columns" && (
                 <div className="grid grid-cols-2 gap-2">
@@ -639,6 +590,23 @@ export function CreateVersionDialog({
                         className="w-16 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[12px]"
                       />
                     </>
+                  )}
+                  {step.castType === "Date" && (
+                    <select
+                      aria-label="Date format"
+                      value={step.dateFormat}
+                      onChange={(e) => {
+                        const v = e.target.value as DraftStep["dateFormat"];
+                        setSteps((prev) =>
+                          prev.map((s, i) => (i === idx ? { ...s, dateFormat: v } : s)),
+                        );
+                      }}
+                      className="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[12px] text-[var(--text-primary)]"
+                    >
+                      <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+                      <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                      <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                    </select>
                   )}
                 </div>
               )}

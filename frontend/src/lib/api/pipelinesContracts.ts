@@ -269,7 +269,7 @@ export interface PipelineRecoveryRecord {
   decided_by: string;
   decision_note: string;
   explicit_confirmation: boolean;
-  created_at_utc: string;
+  decided_at_utc: string;
   expires_at_utc: string;
   consumed_at_utc: string | null;
 }
@@ -529,7 +529,7 @@ export function parsePipelineRecoveryRecord(raw: unknown): PipelineRecoveryRecor
     !isString(raw.decided_by) ||
     !isString(raw.decision_note) ||
     !isBoolean(raw.explicit_confirmation) ||
-    !isString(raw.created_at_utc) ||
+    !isString(raw.decided_at_utc) ||
     !isString(raw.expires_at_utc)
   ) {
     return null;

@@ -1,0 +1,4 @@
+donation_id,supporter_id,donation_date,amount,campaign,payment_method,status
+DON-3001,DNR-01,2026-02-02,150.00,Clean Water,card,completed
+DON-3002,DNR-02,2026-02-04,75.50,Education,bank_transfer,completed
+  DON-3003  ,DNR-03,2026-02-06,300.00,Food Relief,cash,completed

@@ -490,6 +490,7 @@ async def ingest_source_dataset(request: Request) -> JSONResponse:
     responses={
         400: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
     },
 )

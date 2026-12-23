@@ -33,6 +33,8 @@ function getRouteLabel(pathname: string): string {
       return "Overview";
     case "/datasets":
       return "Datasets";
+    case "/quality":
+      return "Quality";
     case "/pipelines":
       return "Pipelines";
     case "/executions":

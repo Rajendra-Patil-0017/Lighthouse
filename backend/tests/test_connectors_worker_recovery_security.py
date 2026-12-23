@@ -439,6 +439,11 @@ def test_materialization_reuse_corruption_fallback_and_lock_exclusivity(
             assert df.rows() == [("001", "10"), ("002", "20")]
 
         # Busy lock rejects both GET /connector-info and POST /materialize with 409
+        openapi_responses = client.app.openapi()["paths"][  # type: ignore[attr-defined]
+            "/api/v1/source-snapshots/{snapshot_id}/connector-info"
+        ]["get"]["responses"]
+        assert "409" in openapi_responses
+
         lock = WorkspaceIngestionLock(
             cfg.layout,
             operation_id="busy_op",

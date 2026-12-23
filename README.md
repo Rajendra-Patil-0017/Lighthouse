@@ -44,7 +44,7 @@ Generic data-cleaning tools, ad-hoc scripts, and BI dashboards optimize for rapi
 
 ## Current Development Status & Capabilities
 
-Lighthouse is an **early-stage (`0.1.0.dev0`) active project**, progressing through a [32-part development roadmap](docs/DEVELOPMENT_ROADMAP.md). Core backend reliability foundations through **Part 3.4** are implemented; transformation pipelines, quarantine/recovery workflows, end-to-end feature UI, and release acceptance (`DF-T001`–`DF-T015`) are not yet built.
+Lighthouse is an **early-stage (`0.1.0.dev0`) active project**, progressing through a [32-part development roadmap](docs/DEVELOPMENT_ROADMAP.md). Phases **0–6** and **Parts 7.1–7.2** are implemented and accepted with documented warnings (`31/32` milestones); **Part 7.3 — Final Regression and Release Gate** is in progress. Phase 6 UI remains provisional because user outreach is `0/10`.
 
 ### Implemented (Verified in Repository)
 
@@ -63,12 +63,16 @@ Lighthouse is an **early-stage (`0.1.0.dev0`) active project**, progressing thro
   - **Safe Transformation Engine (`3.3.1–3.3.3` accepted; `3.3.4` implemented — pending developer acceptance for Windows scope)**: Versioned six-operation registry (`rename_columns`, `trim_whitespace`, `replace_values`, `normalize_missing_values`, `cast_column`, `remove_exact_duplicates`), strict pre-cast Int64/Decimal/Boolean/Date policies, `transformed_tabular_v1` derived Parquet outputs (`ArtifactCategory.PROCESSED_OUTPUT`), operation-specific single-use HMAC-SHA256 manual authorization (`transformation_authorization_consumptions`), supervised worker isolation with Job Object memory caps, immutable execution & sidecar lineage persistence (`transformation_executions`, Alembic revision `b8c9d0e1f2a3`), crash reconciliation, dataset deletion integration, and bounded `/transformations` plan/authorize/execute/history/detail/lineage HTTP routes.
 - **Recommendation and Preview Engine (`3.4`, pending developer acceptance)**: Deterministic evidence-backed recommendations (`domain/recommendations.py`) from validated `ExtendedProfileResult v2` and optional compatible `QualityAssessmentResult` evidence, immutable SQLite persistence (`recommendation_sets`, Alembic revision `c9d0e1f2a3b4`) with composite ownership FKs and deletion integration, supervised read-only transformation impact simulation (`simulate_transformation_impact`) catching conversion/whitespace traps without authorizing or executing transformations, and bounded `/profiles/{id}/recommendations`, `/materializations/{id}/recommendations`, `/recommendation-sets/{id}`, `/recommendation-sets/{id}/items`, `/recommendation-sets/{id}/items/{item_id}/preview`, and `/materializations/{id}/transformations/preview` routes.
 
-### Planned / Not Implemented Yet
+### Implemented (Accepted with Documented Warnings)
 
-- **Phase `4`**: Reusable linear pipelines, version-specific approvals, and execution engine.
-- **Phase `5`**: Quality contracts, conflict-first quarantine handling, schema drift detection, human-approved recovery, and crash-safe publication.
-- **Phase `6`**: Interactive dataset upload, preview, profiling, pipeline, recovery, and export UI workflows *(gated on user-outreach validation; `0/10` interviews completed so far)*.
-- **Phase `7` & Acceptance Register**: `DF-T001`–`DF-T015` production acceptance tests (`NOT IMPLEMENTED`) and the synthetic NGO monthly donations case study.
+- **Phases `0–6` (`Parts 0.1–6.3`)**: Feasibility lab (`lighthouse-lab/`), FastAPI/SQLite/Alembic foundation (head `g4b5c6d7e8f9`), React 19 + Vite 6 shell, secure CSV/XLSX ingestion & canonical Zstd Parquet connectors, metadata/preview APIs, crash-safe dataset deletion, profiling (`v2`), quality assessment, 6-operation safe transformations, recommendations & read-only impact preview, reusable linear pipelines with version-specific approvals & worker lifecycle, quality contracts (`v1`/`v2`), duplicate handling & quarantine, schema-drift detection, human-approved recovery, crash-safe publication, and provisional Phase 6 UI workspaces (`Datasets & Profiling`, `Pipelines & Recovery`, `Quality Dashboard & Export`; live Chrome CDP verified `2026-12-23`, outreach `0/10`).
+- **Parts `7.1–7.2` (Accepted with Warnings)**: Comprehensive product audit and reproducible synthetic NGO donations case study ([docs/case-studies/ngo-donations/](docs/case-studies/ngo-donations/README.md), `9/9` automated workflow checks passing).
+
+### Remaining / Caveats
+
+- **Part `7.3` — Final Regression and Release Gate**: In progress (pending owner acceptance).
+- **User outreach gate**: `0/10` interviews completed; Phase 6 UI remains provisional.
+- **Partial / unverified items**: `DF-T002` per-row decimal-cast quarantine is partial (`cast_column` fails closed), native-POSIX deletion/pipeline/storage behavior is unverified, three Windows sandbox deletion tests fail with `os.link()` `[WinError 5]`, and the historical Windows staged-Parquet `FileNotFoundError` remains unresolved. See [docs/ACCEPTANCE_TESTS.md](docs/ACCEPTANCE_TESTS.md) for full `DF-T001`–`DF-T015` status.
 
 See [docs/MVP_SCOPE.md](docs/MVP_SCOPE.md) and [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) for the complete charter.
 

@@ -1,6 +1,6 @@
 # Lighthouse API Foundation (`Part 1.2` + `Parts 2.1–2.4.3` + `Part 3.1` + `Part 3.2` + `Part 3.3` + `Part 3.4` + `Part 4`)
 
-> **Scope notice:** Parts 1.2–1.3, Parts 2.1–2.4.3, Parts 3.1–3.4, and Parts 4.1–4.4 are implemented. Part 4.4 adds durable worker lifecycle outcomes and fail-closed startup reconciliation. Phase 5+ reliability features and frontend feature workflows remain **not implemented**; Part 4 verification warnings and migration release status are tracked in the [development roadmap](../DEVELOPMENT_ROADMAP.md).
+> **Scope notice:** Parts 1.2–1.3, Parts 2.1–2.4.3, Parts 3.1–3.4, and Parts 4.1–4.4 are implemented. Phase 5 reliability features (`5.1`–`5.5`, Alembic head `g4b5c6d7e8f9`) are implemented and accepted with warnings. Phase 6 frontend workflows (`/datasets`, `/pipelines`, `/quality`) are implemented and accepted provisionally with warnings; live Chrome CDP end-to-end verification passed on `2026-12-23`. Phase 6 user-outreach validation remains incomplete (`0/10` users). Refer to the [development roadmap](../DEVELOPMENT_ROADMAP.md) for milestone acceptance status, verification warnings, and outstanding limitations.
 
 ## 1. Application Factory & Lifespan
 

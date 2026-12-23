@@ -116,8 +116,21 @@ describe("Lighthouse foundation frontend", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Datasets & Profiling" })).toBeInTheDocument();
     expect(screen.getByText(/Provisional workspace \(Part 6\.1\)/i)).toBeInTheDocument();
 
+    await user.click(screen.getByRole("link", { name: "Quality" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Quality Dashboard" })).toBeInTheDocument();
+    expect(screen.getByRole("banner")).toHaveTextContent("Quality");
+    expect(screen.getByRole("banner")).not.toHaveTextContent("Page Not Found");
+
     await user.click(screen.getByRole("link", { name: "Overview" }));
     expect(await screen.findByRole("heading", { name: "Workspace Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Workspace Capabilities" })).toBeInTheDocument();
+    const main = screen.getByRole("main");
+    expect(main.textContent).not.toMatch(/Planned Capabilities/i);
+    // Only Executions & Safe Recovery remains Planned in Workspace Capabilities.
+    const plannedInMain = Array.from(main.querySelectorAll("span")).filter(
+      (el) => el.textContent === "Planned",
+    );
+    expect(plannedInMain).toHaveLength(1);
 
     await user.click(screen.getByRole("link", { name: "System & Settings" }));
     expect(await screen.findByRole("heading", { name: "System & Settings" })).toBeInTheDocument();

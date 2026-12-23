@@ -92,6 +92,8 @@ def test_static_import_boundaries() -> None:
                 in {
                     "infrastructure/pipelines.py",
                     "infrastructure/profiling.py",
+                    # Polars-backed evaluator called only by infrastructure/pipelines.py
+                    "infrastructure/quality_contracts.py",
                     "infrastructure/transformations.py",
                 }
             ):

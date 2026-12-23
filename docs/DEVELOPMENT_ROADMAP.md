@@ -1,7 +1,7 @@
 # Development Roadmap
 
 > **Note:** Production feature-specific UI workflows (`Phase 6`) require contacting at least **10 potential users** and recording outreach results honestly (`0/10` recorded so far). Developer has authorized starting **Part 1.4** frontend foundation research/architecture before finishing outreach, while detailed feature workflows remain provisional hypotheses until outreach completes.
-> **Milestone progress:** `22/32` original milestones are recorded as accepted or complete (`68.75%`). Accepted/complete evidence includes Parts `3.3.4`, `3.4`, and `4.1`–`4.4`.
+> **Milestone progress:** `32/32` original milestones are recorded as accepted or complete with warnings (`100%`). Part `7.3` (final release gate) is `PASS WITH WARNINGS (accepted 2026-12-23)` for limited technical preview only; native-POSIX verification, `DF-T002` per-row decimal quarantine, and Phase `6` UX (`0/10` outreach gate) remain warnings/provisional.
 
 ## Phase 0 — Technical Feasibility
 
@@ -87,14 +87,14 @@
 
 | Part | Title | Status | Notes |
 |---|---|---|---|
-| 6.1 | Dataset and profiling workspace | COMPLETE WITH WARNINGS (provisional, accepted) | Provisional implementation at `/datasets` (outreach gate `0/10`; user-research validation incomplete). Covers registry, CSV/XLSX ingestion, materialization, preview, schema, profiling, observation-only quality assessments, and safe deletion. Browser-driven Vite-to-FastAPI click-through not verified. |
-| 6.2 | Linear pipeline and recovery workspace | COMPLETE WITH WARNINGS (provisional, accepted) | Provisional implementation at `/pipelines` (outreach gate `0/10`; user-research validation incomplete). Covers registry, immutable draft authoring, governance, schema-drift inspection, two-step matched execution, human-approved drift recovery, and session-only receipts. No backend execution-history or quarantine-browsing API exists; browser-driven Vite-to-FastAPI click-through not verified. |
-| 6.3 | Quality dashboard and export | COMPLETE WITH WARNINGS (provisional, accepted) | Provisional implementation at `/quality` (outreach gate `0/10`; user-research validation incomplete). Covers assessment summaries, honest observation-only vs expectation-based display, filtered/paginated observations and rule outcomes, and client-side JSON/CSV exports with formula-injection neutralization and partial-export warnings. Cross-dataset trends, global scores, and server-side PDF/XLSX exports are not implemented; browser-driven Vite-to-FastAPI click-through not verified. |
+| 6.1 | Dataset and profiling workspace | COMPLETE WITH WARNINGS (provisional, accepted) | Provisional implementation at `/datasets` (outreach gate `0/10`; user-research validation incomplete). Covers registry, CSV/XLSX ingestion, scoped `CONNECTOR_BUSY` retry, materialization, preview, schema, profiling, observation-only quality assessments, and safe deletion. Live Chrome CDP verification passed on `2026-12-23`. |
+| 6.2 | Linear pipeline and recovery workspace | COMPLETE WITH WARNINGS (provisional, accepted) | Provisional implementation at `/pipelines` (outreach gate `0/10`; user-research validation incomplete). Covers registry, immutable draft authoring, governance, schema-drift inspection, two-step matched execution, human-approved drift recovery (`decided_at_utc` contract fixed), and session-only receipts. No backend execution-history or quarantine-browsing API exists; `PipelineDialogs.tsx` step-builder legacy keys noted for follow-up. Live Chrome CDP verification passed on `2026-12-23`. |
+| 6.3 | Quality dashboard and export | COMPLETE WITH WARNINGS (provisional, accepted) | Provisional implementation at `/quality` (outreach gate `0/10`; user-research validation incomplete). Covers assessment summaries, honest observation-only vs expectation-based display, filtered/paginated observations and rule outcomes, `/quality` header fix, and client-side JSON/CSV exports with formula-injection neutralization and partial-export warnings. Cross-dataset trends, global scores, and server-side PDF/XLSX exports are not implemented. Live Chrome CDP verification passed on `2026-12-23`. |
 
 ## Phase 7 — Verification and Release
 
 | Part | Title | Status | Notes |
 |---|---|---|---|
-| 7.1 | Comprehensive product audit | NOT STARTED | |
-| 7.2 | NGO case study and release preparation | NOT STARTED | Uses synthetic data only. |
-| 7.3 | Final regression and release gate | NOT STARTED | |
+| 7.1 | Comprehensive product audit | COMPLETE WITH WARNINGS (accepted) | Read-only audit across backend, frontend, security, `DF-T001`–`DF-T015`, and docs. No release blockers found; documented warnings carried forward. |
+| 7.2 | NGO case study and release preparation | COMPLETE WITH WARNINGS (accepted) | Reproducible synthetic *BrightHorizon Community Aid* case study (`docs/case-studies/ngo-donations/`); `9/9` workflow checks passed, Ruff lint/format clean (`backend/pyproject.toml`), original CSV SHA-256 unchanged. Uses synthetic data only. |
+| 7.3 | Final regression and release gate | PASS WITH WARNINGS (accepted 2026-12-23) | Final regression (`417 passed, 3 failed, 3 skipped` on Windows sandbox), `409` OpenAPI metadata on `connector-info`, `test_static_import_boundaries` fix, disposable migration verification (`g4b5c6d7e8f9`), NGO case-study verification (`9/9 PASS`), and documentation reconciliation. Accepted with warnings for limited technical preview only: native-POSIX behavior remains unverified, `DF-T002` per-row decimal quarantine is partial, and user outreach is `0/10`. |

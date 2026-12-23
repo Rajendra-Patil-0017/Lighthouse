@@ -98,8 +98,8 @@ export function FoundationStatusBanner({
   if (status.overallState === "ready") {
     return (
       <InlineAlert tone="info">
-        Foundation checks verify local API and persistence readiness. Dataset ingestion, cleaning
-        pipelines, and data-quality validation are planned for upcoming phases.
+        Foundation checks verify local API and persistence readiness. Datasets, quality dashboards,
+        and linear pipeline recovery workflows are available in the workspace (provisional).
       </InlineAlert>
     );
   }

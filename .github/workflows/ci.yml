@@ -48,6 +48,9 @@ jobs:
           uv run --locked mypy
           uv run --locked pytest -q
 
+      - name: Run synthetic NGO case-study verification
+        run: uv run --project backend --locked python docs/case-studies/ngo-donations/run_case_study.py
+
       - name: Verify laboratory lockfile and install dependencies
         working-directory: lighthouse-lab
         run: |

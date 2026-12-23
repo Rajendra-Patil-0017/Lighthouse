@@ -1,0 +1,6 @@
+donation_id,donor_id,donation_date,amount,campaign,payment_method,status
+DON-2001,DNR-01,2026-01-03,125.50,Clean Water,card,completed
+DON-2002,DNR-02,2026-01-05,50.00,Education,bank_transfer,completed
+DON-2002,DNR-02,2026-01-05,50.00,Education,bank_transfer,completed
+  DON-2003  ,DNR-03,2026-01-08,200.00,  Food Relief  ,cash,completed
+DON-2004,DNR-04,2026-01-10,45.25,N/A,bank_transfer,completed

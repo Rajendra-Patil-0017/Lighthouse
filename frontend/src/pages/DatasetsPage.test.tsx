@@ -256,4 +256,192 @@ describe("DatasetsPage (Part 6.1)", () => {
     await user.click(screen.getByRole("checkbox"));
     expect(confirmBtn).toBeEnabled();
   });
+
+  it("retries narrowly on transient 409 CONNECTOR_BUSY and recovers connector inspection", async () => {
+    const user = userEvent.setup();
+    let connectorAttempts = 0;
+    const baseDataset = {
+      dataset_id: "ds_cb",
+      name: "Busy Test",
+      created_at_utc: "2026-06-15T12:00:00Z",
+      updated_at_utc: "2026-06-15T12:00:00Z",
+      snapshot_count: 1,
+      successful_materialization_count: 0,
+      latest_source_snapshot: {
+        snapshot_id: "snap_cb",
+        source_artifact_id: "art_cb",
+        original_filename: "busy.csv",
+        source_format: "csv",
+        byte_size: 40,
+        sha256_hex: "a".repeat(64),
+        created_at_utc: "2026-06-15T12:00:00Z",
+      },
+      latest_source_processing_status: "not_materialized",
+      latest_source_attempt: null,
+      latest_successful_materialization: null,
+      integrity_status: "presence_verified",
+      integrity_check_level: "level_1_presence",
+      active_deletion_status: null,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/datasets?")) {
+        return Promise.resolve(jsonResponse({ items: [baseDataset], limit: 50, sort: "created_desc", has_more: false, next_cursor: null }));
+      }
+      if (url.endsWith("/api/v1/datasets/ds_cb")) {
+        return Promise.resolve(jsonResponse({ ...baseDataset, latest_source_integrity_status: "presence_verified", latest_source_integrity_level: "level_1_presence", latest_successful_integrity_status: "not_checked", latest_successful_integrity_level: "none" }));
+      }
+      if (url.includes("/api/v1/datasets/ds_cb/snapshots")) {
+        return Promise.resolve(jsonResponse({
+          dataset_id: "ds_cb",
+          items: [{
+            snapshot_id: "snap_cb",
+            dataset_id: "ds_cb",
+            source_artifact_id: "art_cb",
+            original_filename: "busy.csv",
+            source_format: "csv",
+            byte_size: 40,
+            sha256_hex: "a".repeat(64),
+            created_at_utc: "2026-06-15T12:00:00Z",
+            processing_status: "not_materialized",
+            attempt_count: 0,
+            latest_attempt: null,
+            latest_successful_materialization_id: null,
+            integrity_status: "presence_verified",
+            integrity_check_level: "level_1_presence",
+          }],
+          limit: 50,
+          sort: "created_desc",
+          has_more: false,
+          next_cursor: null,
+        }));
+      }
+      if (url.endsWith("/connector-info")) {
+        connectorAttempts += 1;
+        if (connectorAttempts === 1) {
+          return Promise.resolve(jsonResponse({ error: { code: "CONNECTOR_BUSY", message: "Busy right now." } }, 409));
+        }
+        return Promise.resolve(jsonResponse({
+          snapshot_id: "snap_cb",
+          dataset_id: "ds_cb",
+          original_filename: "busy.csv",
+          source_format: "csv",
+          connector_version: "1.0.0",
+          selection_required: false,
+          date_system: null,
+          worksheets: [],
+          default_config: {},
+          diagnostics: [],
+        }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    renderDatasets();
+    await user.click(await screen.findByRole("button", { name: /^Materialize$/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Has header row")).toBeInTheDocument();
+    }, { timeout: 3000 });
+    expect(connectorAttempts).toBe(2);
+  });
+
+  it("shows explicit Retry after persistent CONNECTOR_BUSY and does not auto-retry other 409 errors", async () => {
+    const user = userEvent.setup();
+    let mode: "busy" | "other" | "ok" = "other";
+    let connectorAttempts = 0;
+    const baseDataset = {
+      dataset_id: "ds_err",
+      name: "Error Test",
+      created_at_utc: "2026-06-15T12:00:00Z",
+      updated_at_utc: "2026-06-15T12:00:00Z",
+      snapshot_count: 1,
+      successful_materialization_count: 0,
+      latest_source_snapshot: {
+        snapshot_id: "snap_err",
+        source_artifact_id: "art_err",
+        original_filename: "err.csv",
+        source_format: "csv",
+        byte_size: 40,
+        sha256_hex: "a".repeat(64),
+        created_at_utc: "2026-06-15T12:00:00Z",
+      },
+      latest_source_processing_status: "not_materialized",
+      latest_source_attempt: null,
+      latest_successful_materialization: null,
+      integrity_status: "presence_verified",
+      integrity_check_level: "level_1_presence",
+      active_deletion_status: null,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/datasets?")) {
+        return Promise.resolve(jsonResponse({ items: [baseDataset], limit: 50, sort: "created_desc", has_more: false, next_cursor: null }));
+      }
+      if (url.endsWith("/api/v1/datasets/ds_err")) {
+        return Promise.resolve(jsonResponse({ ...baseDataset, latest_source_integrity_status: "presence_verified", latest_source_integrity_level: "level_1_presence", latest_successful_integrity_status: "not_checked", latest_successful_integrity_level: "none" }));
+      }
+      if (url.includes("/api/v1/datasets/ds_err/snapshots")) {
+        return Promise.resolve(jsonResponse({
+          dataset_id: "ds_err",
+          items: [{
+            snapshot_id: "snap_err",
+            dataset_id: "ds_err",
+            source_artifact_id: "art_err",
+            original_filename: "err.csv",
+            source_format: "csv",
+            byte_size: 40,
+            sha256_hex: "a".repeat(64),
+            created_at_utc: "2026-06-15T12:00:00Z",
+            processing_status: "not_materialized",
+            attempt_count: 0,
+            latest_attempt: null,
+            latest_successful_materialization_id: null,
+            integrity_status: "presence_verified",
+            integrity_check_level: "level_1_presence",
+          }],
+          limit: 50,
+          sort: "created_desc",
+          has_more: false,
+          next_cursor: null,
+        }));
+      }
+      if (url.endsWith("/connector-info")) {
+        connectorAttempts += 1;
+        if (mode === "other") {
+          return Promise.resolve(jsonResponse({ error: { code: "DELETION_BLOCKED", message: "Dataset locked for deletion." } }, 409));
+        }
+        if (mode === "busy") {
+          return Promise.resolve(jsonResponse({ error: { code: "CONNECTOR_BUSY", message: "Still busy." } }, 409));
+        }
+        return Promise.resolve(jsonResponse({
+          snapshot_id: "snap_err",
+          dataset_id: "ds_err",
+          original_filename: "err.csv",
+          source_format: "csv",
+          connector_version: "1.0.0",
+          selection_required: false,
+          date_system: null,
+          worksheets: [],
+          default_config: {},
+          diagnostics: [],
+        }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    renderDatasets();
+    await user.click(await screen.findByRole("button", { name: /^Materialize$/i }));
+    expect(await screen.findByText("Connector inspection failed")).toBeInTheDocument();
+    expect(screen.queryByText("Has header row")).not.toBeInTheDocument();
+    // Non-CONNECTOR_BUSY 409 must NOT auto-retry
+    expect(connectorAttempts).toBe(1);
+
+    // Explicit Retry recovers when backend becomes available
+    mode = "ok";
+    await user.click(screen.getByRole("button", { name: /Retry/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Has header row")).toBeInTheDocument();
+    });
+    expect(connectorAttempts).toBe(2);
+  });
 });

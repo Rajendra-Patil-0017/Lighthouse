@@ -108,14 +108,30 @@ function MaterializePanel({
         </span>
       </div>
 
-      {infoQuery.isLoading && <Skeleton className="h-8 w-full" />}
-      {infoQuery.isError && (
-        <InlineAlert tone="error" title="Connector inspection failed">
+      {(infoQuery.isPending || (infoQuery.isFetching && !info)) && <Skeleton className="h-8 w-full" />}
+      {infoQuery.isError && !infoQuery.isFetching && (
+        <InlineAlert
+          tone="error"
+          title="Connector inspection failed"
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void infoQuery.refetch();
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry
+            </Button>
+          }
+        >
           {infoQuery.error.message}
         </InlineAlert>
       )}
 
-      {info && (
+      {info && !infoQuery.isError && !infoQuery.isFetching && (
         <div className="flex flex-wrap items-end gap-3 text-[12px]">
           <label className="flex cursor-pointer items-center gap-1.5 text-[var(--text-primary)]">
             <input

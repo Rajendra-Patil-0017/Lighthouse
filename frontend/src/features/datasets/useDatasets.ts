@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { LighthouseApiError } from "@/lib/api/client";
 import {
   executeSafeDatasetDeletion,
   fetchConnectorInfo,
@@ -89,6 +90,13 @@ export function useConnectorInfo(snapshotId: string | null) {
     queryKey: datasetsKeys.connectorInfo(snapshotId ?? ""),
     queryFn: ({ signal }) => fetchConnectorInfo(snapshotId ?? "", signal),
     enabled: snapshotId !== null,
+    // Retry narrowly on transient workspace-lock contention only; never retry other 409/4xx errors.
+    retry: (failureCount, error) =>
+      failureCount < 2 &&
+      error instanceof LighthouseApiError &&
+      error.httpStatus === 409 &&
+      error.errorCode === "CONNECTOR_BUSY",
+    retryDelay: (attemptIndex) => Math.min(250 * (attemptIndex + 1), 750),
   });
 }
 

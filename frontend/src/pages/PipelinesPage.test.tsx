@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/Tooltip";
+import { buildStepPayload, defaultDraftStep } from "@/features/pipelines/stepPayload";
+import { parsePipelineRecoveryRecord } from "@/lib/api/pipelinesContracts";
 import { createLighthouseQueryClient } from "@/lib/query";
 import { ThemeProvider } from "@/lib/theme";
 import { PipelinesPage } from "./PipelinesPage";
@@ -368,7 +370,7 @@ describe("PipelinesPage (Part 6.2)", () => {
           decided_by: "local_operator",
           decision_note: "Confirmed rename",
           explicit_confirmation: true,
-          created_at_utc: "2026-12-22T00:00:00Z",
+          decided_at_utc: "2026-12-22T00:00:00Z",
           expires_at_utc: "2026-12-23T00:00:00Z",
           consumed_at_utc: null,
           recovery_token: "lh_piprec_v1.secret",
@@ -415,5 +417,139 @@ describe("PipelinesPage (Part 6.2)", () => {
       await screen.findByText(/STATE_CONFLICT: Recovery approval token was already consumed/i),
     ).toBeInTheDocument();
     expect(window.localStorage.length).toBe(0);
+  });
+
+  it("validates decided_at_utc strictly in parsePipelineRecoveryRecord", () => {
+    const validPayload = {
+      recovery_id: "prec_1",
+      pipeline_id: "pipe_1",
+      version_id: "pver_1",
+      materialization_id: "mat_1",
+      dataset_id: "ds_1",
+      status: "approved",
+      proposed_mapping: { donor_id: "id" },
+      mapping_fingerprint: "1".repeat(64),
+      expected_schema_fingerprint: "a".repeat(64),
+      actual_schema_fingerprint: "b".repeat(64),
+      drift_status: "compatible_rename_candidate",
+      decided_by: "operator",
+      decision_note: "ok",
+      explicit_confirmation: true,
+      decided_at_utc: "2026-12-23T00:00:00Z",
+      expires_at_utc: "2026-12-24T00:00:00Z",
+      consumed_at_utc: null,
+    };
+    expect(parsePipelineRecoveryRecord(validPayload)?.decided_at_utc).toBe("2026-12-23T00:00:00Z");
+
+    const withoutDecidedAt: Record<string, unknown> = { ...validPayload };
+    delete withoutDecidedAt.decided_at_utc;
+    expect(parsePipelineRecoveryRecord(withoutDecidedAt)).toBeNull();
+    expect(
+      parsePipelineRecoveryRecord({ ...withoutDecidedAt, created_at_utc: "2026-12-23T00:00:00Z" }),
+    ).toBeNull();
+  });
+
+  it("builds exact backend-compatible step payloads for all six operations", () => {
+    const rename = buildStepPayload(
+      { ...defaultDraftStep(0), operation: "rename_columns", renameFrom: "donor_id", renameTo: "id" },
+      0,
+    );
+    expect(rename.configuration.parameters).toEqual({
+      renames: [{ source: "donor_id", target: "id" }],
+    });
+
+    const trim = buildStepPayload(
+      { ...defaultDraftStep(1), operation: "trim_whitespace", columnsCsv: " id, campaign , " },
+      1,
+    );
+    expect(trim.configuration.parameters).toEqual({ columns: ["id", "campaign"] });
+
+    const replace = buildStepPayload(
+      {
+        ...defaultDraftStep(2),
+        operation: "replace_values",
+        targetColumn: "status",
+        replaceFrom: "completed",
+        replaceTo: "Completed",
+      },
+      2,
+    );
+    expect(replace.configuration.parameters).toEqual({
+      column: "status",
+      replacements: [{ from: "completed", to: "Completed" }],
+    });
+
+    const missing = buildStepPayload(
+      {
+        ...defaultDraftStep(3),
+        operation: "normalize_missing_values",
+        targetColumn: "campaign",
+        missingTokensCsv: "N/A, NA, ",
+        normalizeEmptyString: true,
+        normalizeWhitespaceOnly: false,
+      },
+      3,
+    );
+    expect(missing.configuration.parameters).toEqual({
+      column: "campaign",
+      exact_markers: ["N/A", "NA"],
+      normalize_empty_string: true,
+      normalize_whitespace_only: false,
+    });
+
+    const castInt = buildStepPayload(
+      { ...defaultDraftStep(4), operation: "cast_column", targetColumn: "qty", castType: "Int64" },
+      4,
+    );
+    expect(castInt.configuration.parameters).toEqual({ column: "qty", target_type: "Int64" });
+
+    const castDec = buildStepPayload(
+      {
+        ...defaultDraftStep(4),
+        operation: "cast_column",
+        targetColumn: "amount",
+        castType: "Decimal",
+        castPrecision: "12",
+        castScale: "2",
+      },
+      4,
+    );
+    expect(castDec.configuration.parameters).toEqual({
+      column: "amount",
+      target_type: "Decimal",
+      precision: 12,
+      scale: 2,
+    });
+
+    const castBool = buildStepPayload(
+      { ...defaultDraftStep(4), operation: "cast_column", targetColumn: "active", castType: "Boolean" },
+      4,
+    );
+    expect(castBool.configuration.parameters).toEqual({ column: "active", target_type: "Boolean" });
+
+    const castDate = buildStepPayload(
+      {
+        ...defaultDraftStep(4),
+        operation: "cast_column",
+        targetColumn: "donation_date",
+        castType: "Date",
+        dateFormat: "DD/MM/YYYY",
+      },
+      4,
+    );
+    expect(castDate.configuration.parameters).toEqual({
+      column: "donation_date",
+      target_type: "Date",
+      date_format: "DD/MM/YYYY",
+    });
+
+    const dedup = buildStepPayload(
+      { ...defaultDraftStep(5), operation: "remove_exact_duplicates" },
+      5,
+    );
+    expect(dedup.configuration.parameters).toEqual({
+      comparison: "full_row_exact",
+      retention: "first_input_occurrence",
+    });
   });
 });

@@ -7,24 +7,27 @@ import {
 } from "@/features/system-status/ReadinessPanels";
 import { useFoundationStatus } from "@/features/system-status/useFoundationStatus";
 
-const PLANNED_CAPABILITIES = [
+const WORKSPACE_CAPABILITIES = [
   {
     to: "/datasets",
     title: "Datasets & Snapshots",
     description:
       "Import CSV and Excel files locally while preserving immutable original snapshots, column profiling, and explainable quality summaries.",
+    planned: false,
   },
   {
     to: "/pipelines",
     title: "Deterministic Linear Pipelines",
     description:
       "Compose ordered cleaning steps, set explicit quality contract rules, and approve specific pipeline versions before execution.",
+    planned: false,
   },
   {
     to: "/executions",
     title: "Executions & Safe Recovery",
     description:
-      "Run approved pipelines manually with quarantine isolation, human-approved rename recovery, and preservation of prior published outputs.",
+      "Persisted cross-session execution history and quarantine browsing are not yet implemented. Immediate receipts are shown inside Pipelines.",
+    planned: true,
   },
 ] as const;
 
@@ -60,21 +63,23 @@ export function OverviewPage() {
       </div>
 
       <section
-        aria-labelledby="planned-capabilities-heading"
+        aria-labelledby="workspace-capabilities-heading"
         className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
           <h2
-            id="planned-capabilities-heading"
+            id="workspace-capabilities-heading"
             className="text-[14px] font-semibold text-[var(--text-primary)]"
           >
-            Planned Capabilities (Not Yet Implemented)
+            Workspace Capabilities
           </h2>
-          <span className="text-[12px] text-[var(--text-secondary)]">Phase 2+ Roadmap</span>
+          <span className="text-[12px] text-[var(--text-secondary)]">
+            Provisional · Execution History Planned
+          </span>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-5 md:grid-cols-3">
-          {PLANNED_CAPABILITIES.map(({ to, title, description }) => (
+          {WORKSPACE_CAPABILITIES.map(({ to, title, description, planned }) => (
             <div key={to} className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <Link
@@ -83,7 +88,7 @@ export function OverviewPage() {
                 >
                   {title}
                 </Link>
-                <PlannedBadge />
+                {planned && <PlannedBadge />}
               </div>
               <p className="text-[13px] leading-[1.45] text-[var(--text-secondary)]">
                 {description}
