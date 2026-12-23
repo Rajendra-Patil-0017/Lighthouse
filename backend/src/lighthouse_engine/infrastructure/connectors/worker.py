@@ -264,14 +264,14 @@ def _supervise_worker_json_ipc(
                         )
                     raise WorkerFailedError("Isolated worker was cancelled by request abort.")
 
-                code = proc.poll()
-                if code is not None:
-                    break
                 if time.monotonic() > deadline:
                     _terminate_and_confirm_exit(proc, grace_seconds=kill_grace_seconds)
                     raise WorkerTimeoutError(
                         "Isolated worker exceeded configured execution deadline."
                     )
+                code = proc.poll()
+                if code is not None:
+                    break
                 time.sleep(0.03)
         except Exception:
             _terminate_and_confirm_exit(proc, grace_seconds=kill_grace_seconds)

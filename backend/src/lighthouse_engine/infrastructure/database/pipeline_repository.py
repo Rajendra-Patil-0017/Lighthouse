@@ -1147,6 +1147,9 @@ def get_pipeline_version_bundle_tx(
 ):
     """Fetch version, parent pipeline, validated domain definition, and approval history."""
     with session_scope(session_factory) as session:
+        # Establish a single SQLite WAL read snapshot before the first SELECT
+        # (pysqlite does not emit BEGIN on SELECT with default isolation_level="").
+        session.connection().exec_driver_sql("BEGIN")
         ver_row = session.get(PipelineVersionORM, str(version_id))
         if ver_row is None:
             return None
