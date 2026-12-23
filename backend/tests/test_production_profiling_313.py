@@ -256,10 +256,8 @@ def test_profile_repository_identity_digest_and_reuse(tmp_path: Path) -> None:
         dispose_engine(engine)
 
 
-def test_production_profiling_routes_exist() -> None:
-    config = AppConfig.from_env(
-        workspace_override=Path("D:/Lighthouse/.test-route"), environment="test"
-    )
+def test_production_profiling_routes_exist(tmp_path: Path) -> None:
+    config = AppConfig.from_env(workspace_override=tmp_path / ".test-route", environment="test")
     app = __import__(
         "lighthouse_engine.api.app",
         fromlist=["create_app"],

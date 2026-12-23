@@ -1283,14 +1283,13 @@ cfg = AppConfig.from_env(workspace_override=Path({str(cfg.workspace_root)!r}), e
 engine, sf = initialize_database(cfg)
 {
         (
-            "real_unlink = os.unlink\\n"
-            "def _unlink_boundary(path):\\n"
-            "    path_text = str(Path(path).as_posix())\\n"
-            "    if '/staging/del_' not in path_text:\\n"
-            "        os._exit(99)\\n"
-            "    return real_unlink(path)\\n"
-            "if {crash_boundary!r} == 'after_hard_link_before_source_unlink':\\n"
-            "    os.unlink = _unlink_boundary\\n"
+            "real_unlink = os.unlink\n"
+            "def _unlink_boundary(path):\n"
+            "    path_text = str(Path(path).as_posix())\n"
+            "    if '/staging/del_' not in path_text:\n"
+            "        os._exit(99)\n"
+            "    return real_unlink(path)\n"
+            "os.unlink = _unlink_boundary\n"
         )
         if crash_boundary == "after_hard_link_before_source_unlink"
         else ""

@@ -18,7 +18,10 @@ def test_package_installed_and_python_312() -> None:
     """Verify lighthouse_engine is installed in .venv and runs on Python 3.12."""
     assert sys.version_info[:2] == (3, 12)
     assert lighthouse_engine.__version__ == "0.1.0.dev0"
-    assert Path(sys.prefix).resolve() in Path(sys.executable).resolve().parents
+    assert sys.prefix != sys.base_prefix
+    expected_venv = (Path(__file__).resolve().parents[1] / ".venv").resolve()
+    assert Path(sys.prefix).resolve() == expected_venv
+    assert expected_venv in Path(sys.executable).absolute().parents
 
 
 def test_import_has_no_filesystem_or_logging_side_effects(tmp_path: Path) -> None:

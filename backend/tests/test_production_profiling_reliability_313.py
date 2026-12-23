@@ -8,6 +8,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -260,13 +261,35 @@ finally:
             while time.monotonic() < exit_deadline and _pid_is_alive(worker_pid):
                 time.sleep(0.05)
             assert not _pid_is_alive(worker_pid), "Win32 Job Object failed to terminate child."
+            rec = reconcile_profiling_staging(cfg)
+        else:
+            # On POSIX there is no Win32 Job Object: while the orphaned worker still holds
+            # .worker.lock, reconciliation must protect active staging before cleanup.
+            active_rec = reconcile_profiling_staging(cfg)
+            assert active_rec["preserved"] >= 1
+            assert active_rec["removed"] == 0
+            try:
+                os.kill(worker_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            # Retry reconciliation directly rather than polling os.kill(pid, 0),
+            # because a zombie worker can appear alive even after releasing its lock.
+            reconcile_deadline = time.monotonic() + 5.0
+            rec = {"removed": 0, "preserved": 0}
+            while time.monotonic() < reconcile_deadline:
+                rec = reconcile_profiling_staging(cfg)
+                if rec["removed"] >= 1:
+                    break
+                time.sleep(0.05)
+            assert rec["removed"] >= 1, (
+                f"Expected staging cleanup after SIGKILL of worker {worker_pid}, last={rec}"
+            )
     finally:
         if parent_proc.poll() is None:
             parent_proc.kill()
             parent_proc.wait(timeout=5.0)
 
     # Reconciliation cleans dead staging cleanly and zero partial profiles were written.
-    rec = reconcile_profiling_staging(cfg)
     assert rec["removed"] >= 1
     assert rec["preserved"] == 0
     assert _hash_tree(cfg.layout.root) == before_hashes
