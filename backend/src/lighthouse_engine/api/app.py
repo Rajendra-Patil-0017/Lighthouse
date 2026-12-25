@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
@@ -39,7 +39,7 @@ def create_app(
     resolved_config = config if config is not None else AppConfig.from_env()
 
     @asynccontextmanager
-    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app_instance: FastAPI) -> AsyncGenerator[None, None]:
         app_logger: logging.Logger | None = None
         if configure_app_logging:
             logger_name = f"lighthouse_engine.api.{id(app_instance)}"
